@@ -54,4 +54,8 @@ pub struct Args {
     /// Write a timestamped log of the entire run to feedbook.log next to the binary
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub log: Option<bool>,
+
+    /// Write a Chrome/Perfetto trace JSON to this path (open at https://ui.perfetto.dev/)
+    #[arg(long)]
+    pub trace: Option<String>,
 }

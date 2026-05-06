@@ -171,6 +171,7 @@ mod tests {
             remove_selectors: None,
             report_times: None,
             log: None,
+            trace: None,
         }
     }
 

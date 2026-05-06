@@ -133,18 +133,19 @@ pub async fn scrape_article(
     content_selectors: Option<Arc<Vec<String>>>,
     remove_selectors: Option<Arc<Vec<String>>>,
 ) -> Option<ScrapedArticle> {
-    let html = match crate::throttle::throttled_get(client, &item.url, times).await {
-        Err(e) => {
-            log.println(&format!("HTTP fetch error ({}): {}", item.url, e));
-            return None;
+    let html_opt = {
+        let _http_span = tracing::info_span!("http_fetch").entered();
+        match crate::throttle::throttled_get(client, &item.url, times).await {
+            Err(e) => { log.println(&format!("HTTP fetch error ({}): {}", item.url, e)); None }
+            Ok(resp) => match resp.text().await {
+                Err(e) => { log.println(&format!("HTTP read error ({}): {}", item.url, e)); None }
+                Ok(h) => Some(h),
+            },
         }
-        Ok(resp) => match resp.text().await {
-            Err(e) => {
-                log.println(&format!("HTTP read error ({}): {}", item.url, e));
-                return None;
-            }
-            Ok(h) => h,
-        },
+    };
+    let html = match html_opt {
+        Some(h) => h,
+        None => return None,
     };
 
     if let Some(content_sels) = content_selectors {
@@ -176,7 +177,10 @@ pub async fn scrape_article(
                 title:  item.title,
                 author: item.author,
                 date:   item.date,
-                html:   Some(sanitize_html(&sanitizer, &custom_html)),
+                html:   Some({
+                    let _s = tracing::info_span!("sanitize_html").entered();
+                    sanitize_html(&sanitizer, &custom_html)
+                }),
             });
         }
     }
@@ -185,11 +189,17 @@ pub async fn scrape_article(
 
     // Article contains StrTendril (!Send), so convert to owned types inside
     // the blocking thread before returning across the thread boundary.
+    let readability_span = tracing::info_span!("readability");
     let parse_result = tokio::task::spawn_blocking(move || {
+        let _enter = readability_span.enter();
+        let cpu_t = cpu_time::ThreadTime::now();
         let html = crate::images::sanitize_data_attrs(&html);
-        Readability::new(html, Some(&url_str), None)
+        let result = Readability::new(html, Some(&url_str), None)
             .and_then(|mut r| r.parse())
-            .map(|a| (a.title, a.byline, a.published_time, a.content.to_string()))
+            .map(|a| (a.title, a.byline, a.published_time, a.content.to_string()));
+        let cpu_ms = cpu_t.elapsed().as_secs_f64() * 1000.0;
+        tracing::debug!(kind = "cpu_time", cpu_ms);
+        result
     })
     .await
     .ok()         // JoinError → None
@@ -203,7 +213,10 @@ pub async fn scrape_article(
             title: Some(title).filter(|t| !t.is_empty()).or(item.title),
             author: byline.or(item.author),
             date: published_time.as_deref().and_then(parse_date).or(item.date),
-            html: Some(sanitize_html(&sanitizer, &content)),
+            html: Some({
+                let _s = tracing::info_span!("sanitize_html").entered();
+                sanitize_html(&sanitizer, &content)
+            }),
         },
         None => {
             log.println(&format!(
