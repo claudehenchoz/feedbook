@@ -210,7 +210,12 @@ fn build_chapter_xhtml(
         url_text = escape_html(&article.url),
         html_body = html_body,
     );
-    if kobo { inject_kobo_spans(&xhtml, chapter_num) } else { xhtml }
+    if kobo {
+        let _span = tracing::info_span!("kobo_spans").entered();
+        inject_kobo_spans(&xhtml, chapter_num)
+    } else {
+        xhtml
+    }
 }
 
 #[cfg(test)]
@@ -340,15 +345,18 @@ pub fn build_epub(
     output_path: &PathBuf,
     kobo:        bool,
 ) -> Result<(), AppError> {
-    let article_chapters: Vec<EpubChapter> = articles
-        .iter()
-        .enumerate()
-        .map(|(i, article)| {
-            let xhtml = build_chapter_xhtml(article, epub_images, i + 1, kobo);
-            let title = article.title.as_deref().unwrap_or("Untitled");
-            EpubChapter::new(title).xhtml(xhtml)
-        })
-        .collect();
+    let article_chapters: Vec<EpubChapter> = {
+        let _span = tracing::info_span!("epub_chapters").entered();
+        articles
+            .iter()
+            .enumerate()
+            .map(|(i, article)| {
+                let xhtml = build_chapter_xhtml(article, epub_images, i + 1, kobo);
+                let title = article.title.as_deref().unwrap_or("Untitled");
+                EpubChapter::new(title).xhtml(xhtml)
+            })
+            .collect()
+    };
 
     let mut builder = Epub::builder()
         .identifier(feed_title)
@@ -376,12 +384,15 @@ pub fn build_epub(
         builder = builder.resource((img.filename.as_str(), img.data.as_slice()));
     }
 
-    builder
-        .chapter(all_chapters)
-        .write()
-        .compression(1)
-        .save(output_path)
-        .map_err(|e| AppError::Epub(e.to_string()))?;
+    {
+        let _span = tracing::info_span!("epub_zip_write").entered();
+        builder
+            .chapter(all_chapters)
+            .write()
+            .compression(1)
+            .save(output_path)
+            .map_err(|e| AppError::Epub(e.to_string()))?;
+    }
 
     Ok(())
 }

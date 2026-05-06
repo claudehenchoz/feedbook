@@ -221,22 +221,27 @@ pub async fn download_image(
     log:       LogSink,
 ) -> Option<ProcessedImage> {
     // Hold the permit for the full download + process cycle.
+    let sem_t = std::time::Instant::now();
     let _permit = sem.acquire().await.unwrap();
+    tracing::debug!(kind = "sem_wait", wait_ms = sem_t.elapsed().as_secs_f64() * 1000.0);
 
-    let bytes = match crate::throttle::throttled_get(client, &abs_url, times).await {
-        Err(e) => {
-            log.println(&format!("Image fetch error ({}): {}", abs_url, e));
-            let _ = raw_src;
-            return None;
-        }
-        Ok(resp) => match resp.bytes().await {
+    let bytes = {
+        let _http_span = tracing::info_span!("http_fetch", url = %abs_url).entered();
+        match crate::throttle::throttled_get(client, &abs_url, times).await {
             Err(e) => {
-                log.println(&format!("Image read error ({}): {}", abs_url, e));
+                log.println(&format!("Image fetch error ({}): {}", abs_url, e));
                 let _ = raw_src;
                 return None;
             }
-            Ok(b) => b,
-        },
+            Ok(resp) => match resp.bytes().await {
+                Err(e) => {
+                    log.println(&format!("Image read error ({}): {}", abs_url, e));
+                    let _ = raw_src;
+                    return None;
+                }
+                Ok(b) => b,
+            },
+        }
     };
 
     let sha1 = url_sha1(&abs_url);
@@ -434,6 +439,7 @@ fn process_image_bytes(
 ) -> Option<ProcessedImage> {
     // Handle SVGs: store as-is without decode/resize
     if is_svg(&bytes, abs_url) {
+        tracing::debug!(kind = "image_fast_path");
         let filename = format!("images/{}.svg", sha1);
         return Some(ProcessedImage {
             url_sha1:     sha1.to_string(),
@@ -455,6 +461,7 @@ fn process_image_bytes(
         if let Some(ext) = ext_opt {
             if let Ok((w, _h)) = reader.into_dimensions() {
                 if w <= max_width {
+                    tracing::debug!(kind = "image_fast_path");
                     return Some(ProcessedImage {
                         url_sha1:     sha1.to_string(),
                         original_url: abs_url.to_string(),
@@ -467,49 +474,59 @@ fn process_image_bytes(
     }
 
     // Slow path: full decode (the image is too wide, or it's webp/gif/ico/etc.)
-    let img = match image::load_from_memory(&bytes) {
-        Ok(img) => img,
-        Err(e) => {
-            log.println(&format!("Image decode error ({}): {}", abs_url, e));
-            return None;
-        }
-    };
+    tracing::debug!(kind = "image_slow_path");
 
-    let has_alpha = img.color().has_alpha();
-
-    let img: DynamicImage = if has_alpha {
-        img.into_rgba8().into()
-    } else {
-        img.into_rgb8().into()
+    let (img, has_alpha) = {
+        let _span = tracing::info_span!("image_decode").entered();
+        let cpu_t = cpu_time::ThreadTime::now();
+        let img = match image::load_from_memory(&bytes) {
+            Ok(img) => img,
+            Err(e) => {
+                log.println(&format!("Image decode error ({}): {}", abs_url, e));
+                return None;
+            }
+        };
+        let has_alpha = img.color().has_alpha();
+        let img: DynamicImage = if has_alpha { img.into_rgba8().into() } else { img.into_rgb8().into() };
+        let cpu_ms = cpu_t.elapsed().as_secs_f64() * 1000.0;
+        tracing::debug!(kind = "cpu_time", cpu_ms);
+        (img, has_alpha)
     };
 
     // Resize if wider than max_width
     let img = if img.width() > max_width {
+        let _span = tracing::info_span!("image_resize").entered();
+        let cpu_t = cpu_time::ThreadTime::now();
         let new_w = max_width;
         let new_h = ((img.height() as f64 * max_width as f64 / img.width() as f64) as u32).max(1);
-        img.resize_exact(new_w, new_h, image::imageops::FilterType::Triangle)
+        let resized = img.resize_exact(new_w, new_h, image::imageops::FilterType::Triangle);
+        let cpu_ms = cpu_t.elapsed().as_secs_f64() * 1000.0;
+        tracing::debug!(kind = "cpu_time", cpu_ms);
+        resized
     } else {
         img
     };
 
     // Encode
-    let (ext, fmt) = if has_alpha {
-        ("png", ImageFormat::Png)
-    } else {
-        ("jpeg", ImageFormat::Jpeg)
+    let (data, filename) = {
+        let _span = tracing::info_span!("image_encode").entered();
+        let cpu_t = cpu_time::ThreadTime::now();
+        let (ext, fmt) = if has_alpha { ("png", ImageFormat::Png) } else { ("jpeg", ImageFormat::Jpeg) };
+        let filename = format!("images/{}.{}", sha1, ext);
+        let mut buf = Vec::new();
+        if let Err(e) = img.write_to(&mut Cursor::new(&mut buf), fmt) {
+            log.println(&format!("Image encode error ({}): {}", abs_url, e));
+            return None;
+        }
+        let cpu_ms = cpu_t.elapsed().as_secs_f64() * 1000.0;
+        tracing::debug!(kind = "cpu_time", cpu_ms);
+        (buf, filename)
     };
-    let filename = format!("images/{}.{}", sha1, ext);
-
-    let mut buf = Vec::new();
-    if let Err(e) = img.write_to(&mut Cursor::new(&mut buf), fmt) {
-        log.println(&format!("Image encode error ({}): {}", abs_url, e));
-        return None;
-    }
 
     Some(ProcessedImage {
         url_sha1:     sha1.to_string(),
         original_url: abs_url.to_string(),
         filename,
-        data: buf,
+        data,
     })
 }

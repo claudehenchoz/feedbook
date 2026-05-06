@@ -7,6 +7,7 @@ mod error;
 mod feed;
 mod images;
 mod log;
+mod profile;
 mod sanitize;
 mod scraper;
 mod throttle;
@@ -104,27 +105,21 @@ async fn run_feed(
 ) -> Result<FeedOutcome, AppError> {
     let db_path = resolve_db_path(cfg)?;
     let mut conn = cache::open_db(&db_path)?;
-    let t_start = std::time::Instant::now();
     let run_log = LogSink::new(feed_log_prefix(&cfg.url)).with_file_opt(log_file.clone());
 
     // Per-feed prune (TTL + per-feed cap)
     cache::prune(&conn, &cfg.url)?;
     let cached_urls: HashSet<String> = cache::get_cached_urls(&conn, &cfg.url)?;
 
-    let report_times = cfg.report_times;
-
     let cached_headers = cache::get_feed_headers(&conn, &cfg.url)?;
     let cached_etag = cached_headers.as_ref().and_then(|h| h.etag.as_deref());
     let cached_lm   = cached_headers.as_ref().and_then(|h| h.last_modified.as_deref());
 
-    let t = std::time::Instant::now();
-    let feed::FetchOutcome { feed: feed_result, etag: new_etag, last_modified: new_lm } =
-        feed::fetch_feed(client, &cfg.url, cached_etag, cached_lm).await?;
+    let feed::FetchOutcome { feed: feed_result, etag: new_etag, last_modified: new_lm } = {
+        let _span = tracing::info_span!("feed_fetch").entered();
+        feed::fetch_feed(client, &cfg.url, cached_etag, cached_lm).await?
+    };
     let not_modified = feed_result.is_none();
-    if report_times {
-        let suffix = if not_modified { " (304 Not Modified)" } else { "" };
-        run_log.println(&format!("[TIMING] feed fetch: {:?}{}", t.elapsed(), suffix));
-    }
 
     let (feed_title, feed_date, mut feed_items, feed_link) = match feed_result {
         Some(data) => {
@@ -197,8 +192,8 @@ async fn run_feed(
     let remove_selectors: Option<Arc<Vec<String>>> =
         cfg.remove_selectors.as_ref().map(|v| Arc::new(v.clone()));
 
-    let t_pipeline = std::time::Instant::now();
     let pipeline_result: Vec<(scraper::ScrapedArticle, Vec<images::ProcessedImage>)> = {
+        use tracing::Instrument as _;
         let run_log           = run_log.clone();
         let client            = client.clone();
         let host_times        = host_times.clone();
@@ -228,6 +223,7 @@ async fn run_feed(
                             let sanitizer         = sanitizer.clone();
                             let content_selectors = content_selectors.clone();
                             let remove_selectors  = remove_selectors.clone();
+                            let article_span = tracing::info_span!("article", url = %item.url);
                             async move {
                                 let item_url = item.url.clone();
                                 let maybe_article = scraper::scrape_article(
@@ -246,10 +242,13 @@ async fn run_feed(
                                 let article_images = if no_images || article.html.is_none() {
                                     vec![]
                                 } else {
-                                    let img_urls = images::extract_image_urls(
-                                        article.html.as_deref().unwrap_or(""),
-                                        &article.url,
-                                    );
+                                    let img_urls = {
+                                        let _s = tracing::info_span!("extract_images").entered();
+                                        images::extract_image_urls(
+                                            article.html.as_deref().unwrap_or(""),
+                                            &article.url,
+                                        )
+                                    };
 
                                     let to_download = {
                                         let mut seen = seen_sha1s.lock().await;
@@ -286,7 +285,7 @@ async fn run_feed(
                                 };
 
                                 Some((article, article_images))
-                            }
+                            }.instrument(article_span)
                         }
                     })
                     .buffer_unordered(article_concurrency)
@@ -294,28 +293,29 @@ async fn run_feed(
                     .collect::<Vec<_>>()
                     .await;
             results
-        }
+        }.instrument(tracing::info_span!("article_pipeline"))
     }.await;
-    if report_times { run_log.println(&format!("[TIMING] article pipeline: {:?}", t_pipeline.elapsed())); }
 
     // ── Batch DB inserts (all on the main task — rusqlite is !Send) ───────────
 
-    let t = std::time::Instant::now();
-    let tx = conn.transaction()?;
-    for (article, article_images) in &pipeline_result {
-        for img in article_images {
-            cache::insert_image(&*tx, img)?;
+    {
+        let _span = tracing::info_span!("db_inserts").entered();
+        let tx = conn.transaction()?;
+        for (article, article_images) in &pipeline_result {
+            for img in article_images {
+                cache::insert_image(&*tx, img)?;
+            }
+            cache::insert_article(&*tx, &cfg.url, article)?;
         }
-        cache::insert_article(&*tx, &cfg.url, article)?;
+        tx.commit()?;
     }
-    tx.commit()?;
-    if report_times { run_log.println(&format!("[TIMING] db inserts ({} articles): {:?}", pipeline_result.len(), t.elapsed())); }
 
     // ── Load from DB (respects limit) ────────────────────────────────────────
 
-    let t = std::time::Instant::now();
-    let all_articles = cache::load_articles(&conn, &cfg.url, cfg.limit)?;
-    if report_times { run_log.println(&format!("[TIMING] db load ({} articles): {:?}", all_articles.len(), t.elapsed())); }
+    let all_articles = {
+        let _span = tracing::info_span!("db_load").entered();
+        cache::load_articles(&conn, &cfg.url, cfg.limit)?
+    };
 
     if all_articles.is_empty() {
         run_log.println("No articles found.");
@@ -383,24 +383,24 @@ async fn run_feed(
     // ── 1. Get or build the static template ──────────────────────────────────
     let template: cover::CoverTemplate = if let Some(cached) = cover_template_cache {
         run_log.println("Cover template cached");
-        if report_times { run_log.println("[TIMING] cover template: cached (skipped generation)"); }
         cover::CoverTemplate { width: cached.width, height: cached.height, rgba: cached.data }
     } else {
-        let t_favicon = std::time::Instant::now();
-        let favicon = if let Some(h) = favicon_handle { h.await.ok().flatten() } else { None };
-        if report_times { run_log.println(&format!("[TIMING] favicon fetch: {:?}", t_favicon.elapsed())); }
+        let favicon = {
+            let _span = tracing::info_span!("favicon_fetch").entered();
+            if let Some(h) = favicon_handle { h.await.ok().flatten() } else { None }
+        };
 
         run_log.println("Generating cover template...");
 
         let title_owned = domain_title;
-        let t_cover = std::time::Instant::now();
+        let cover_template_span = tracing::info_span!("cover_template");
         let tmpl = tokio::task::spawn_blocking(move || {
+            let _enter = cover_template_span.enter();
             cover::generate_cover_template(&title_owned, favicon.as_deref())
         })
         .await
         .ok()
         .and_then(|r| r.ok());
-        if report_times { run_log.println(&format!("[TIMING] cover template generate: {:?}", t_cover.elapsed())); }
 
         match tmpl {
             Some(t) => {
@@ -412,14 +412,14 @@ async fn run_feed(
     };
 
     // ── 2. Apply date/time overlay ────────────────────────────────────────────
-    let t_apply = std::time::Instant::now();
+    let cover_apply_span = tracing::info_span!("cover_apply");
     let cover_png = tokio::task::spawn_blocking(move || {
+        let _enter = cover_apply_span.enter();
         cover::apply_date_to_cover(template, feed_date)
     })
     .await
     .ok()
     .and_then(|r| r.ok());
-    if report_times { run_log.println(&format!("[TIMING] cover date apply: {:?}", t_apply.elapsed())); }
 
     run_log.println("Cover ready");
 
@@ -433,18 +433,15 @@ async fn run_feed(
     }
     let kobo = cfg.kobo;
 
-    let t = std::time::Instant::now();
+    let epub_build_span = tracing::info_span!("epub_build");
     let epub_result = tokio::task::spawn_blocking(move || {
+        let _enter = epub_build_span.enter();
         epub::build_epub(&feed_title, &all_articles, &epub_images, cover_png, &output_path, kobo)
     })
     .await
     .map_err(|e| AppError::Other(format!("EPUB task panicked: {e}")))?;
 
     epub_result?;
-    if report_times {
-        run_log.println(&format!("[TIMING] epub build: {:?}", t.elapsed()));
-        run_log.println(&format!("[TIMING] total: {:?}", t_start.elapsed()));
-    }
 
     run_log.println(&format!("Written: {}", output_display));
 
@@ -493,6 +490,25 @@ async fn main() -> Result<(), AppError> {
     println!("Feedbook - v{}", env!("CARGO_PKG_VERSION"));
 
     let args = Args::parse();
+
+    let (profile_layer, profile_handle) = profile::new_profile_layer();
+    let _chrome_guard = if let Some(ref path) = args.trace {
+        use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+        let (chrome_layer, guard) = tracing_chrome::ChromeLayerBuilder::new()
+            .file(path.as_str())
+            .build();
+        tracing_subscriber::registry()
+            .with(profile_layer)
+            .with(chrome_layer)
+            .init();
+        Some(guard)
+    } else {
+        use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+        tracing_subscriber::registry()
+            .with(profile_layer)
+            .init();
+        None
+    };
 
     let config_result = config::load_config(args.config.as_deref())?;
 
@@ -568,6 +584,9 @@ async fn main() -> Result<(), AppError> {
 
     cache::prune_images(&cache::open_db(&db_path)?)?;
 
+    let any_report_times = args.report_times.unwrap_or(false)
+        || feeds_to_run.iter().any(|f| f.report_times);
+
     let outcomes: Vec<(String, Result<FeedOutcome, ()>)> = futures::stream::iter(feeds_to_run)
         .map(|cfg| {
             let client = client.clone();
@@ -590,6 +609,10 @@ async fn main() -> Result<(), AppError> {
         .await;
 
     print_run_report(&outcomes);
+
+    if any_report_times || args.trace.is_some() {
+        profile_handle.print_summary();
+    }
 
     Ok(())
 }

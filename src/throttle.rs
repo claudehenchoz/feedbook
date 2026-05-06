@@ -36,6 +36,11 @@ pub async fn throttled_get(
 
             if let Some(d) = sleep_dur {
                 tokio::time::sleep(d).await;
+                tracing::debug!(
+                    kind = "throttle_wait",
+                    host = host.as_str(),
+                    wait_ms = d.as_secs_f64() * 1000.0,
+                );
             }
 
             // Phase 2: record that a request is going out now (drop lock before request).

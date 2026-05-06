@@ -50,8 +50,14 @@ pub async fn fetch_feed(
     }
 
     let bytes = response.bytes().await?;
+    let feed_parse_span = tracing::info_span!("feed_parse");
     let feed = tokio::task::spawn_blocking(move || {
-        feed_rs::parser::parse(bytes.as_ref())
+        let _enter = feed_parse_span.enter();
+        let cpu_t = cpu_time::ThreadTime::now();
+        let result = feed_rs::parser::parse(bytes.as_ref());
+        let cpu_ms = cpu_t.elapsed().as_secs_f64() * 1000.0;
+        tracing::debug!(kind = "cpu_time", cpu_ms);
+        result
     })
     .await
     .map_err(|e| AppError::Other(format!("Parse task panicked: {e}")))?
