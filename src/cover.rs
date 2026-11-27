@@ -52,7 +52,7 @@ pub async fn fetch_favicon(client: &wreq::Client, feed_url: &str, feed_link: Opt
     // Attempt 2: reduce to apex domain and try again.
     // "feeds.arstechnica.com" → "arstechnica.com"
     // "www.bbc.co.uk"         → "bbc.co.uk"
-    let apex_host = reduce_to_apex(original_host);
+    let apex_host = crate::hostname::apex(original_host);
     if apex_host != original_host {
         if let Ok(base2) = url::Url::parse(&format!("{}://{}", scheme, apex_host)) {
             if let Some(bytes) = try_favicon_from_base(client, &base2).await {
@@ -153,37 +153,6 @@ async fn try_favicon_from_base(client: &wreq::Client, base: &url::Url) -> Option
     }
 
     fallback
-}
-
-/// Reduces a hostname to its registrable domain (apex).
-/// "feeds.arstechnica.com" → "arstechnica.com"
-/// "www.bbc.co.uk"         → "bbc.co.uk"
-/// "example.com"           → "example.com"
-fn reduce_to_apex(host: &str) -> &str {
-    const MULTI_PART_TLDS: &[&str] = &[
-        ".co.uk", ".co.jp", ".co.kr", ".co.nz", ".co.za",
-        ".com.au", ".com.br", ".com.cn", ".com.mx", ".com.tw",
-        ".org.uk", ".net.au", ".ac.uk", ".gov.uk",
-    ];
-
-    // Handle multi-part TLDs first
-    for suffix in MULTI_PART_TLDS {
-        if let Some(prefix) = host.strip_suffix(suffix) {
-            // Find the last dot in the prefix to get the registrable part
-            return match prefix.rfind('.') {
-                Some(idx) => &host[idx + 1..],
-                None => host, // host is already "something.co.uk" with no subdomain
-            };
-        }
-    }
-
-    // Standard case: take the last two dot-separated segments
-    let dot_count = host.matches('.').count();
-    if dot_count <= 1 {
-        return host; // already apex (e.g. "example.com") or weird (e.g. "localhost")
-    }
-    let pos = host.match_indices('.').nth(dot_count - 2).unwrap().0;
-    &host[pos + 1..]
 }
 
 /// Quick check of file magic to verify bytes look like a supported image format.
@@ -537,46 +506,6 @@ fn draw_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::extract_domain_title;
-
-    // ── extract_domain_title ──────────────────────────────────────────────────
-
-    #[test]
-    fn extract_domain_title_www_prefix() {
-        assert_eq!(extract_domain_title("https://www.example.com/"), "example");
-    }
-
-    #[test]
-    fn extract_domain_title_subdomain() {
-        assert_eq!(extract_domain_title("https://news.ycombinator.com/"), "ycombinator");
-    }
-
-    #[test]
-    fn extract_domain_title_bare_domain() {
-        assert_eq!(extract_domain_title("https://example.com/some/path"), "example");
-    }
-
-    #[test]
-    fn extract_domain_title_invalid_url_returns_feed() {
-        assert_eq!(extract_domain_title("not-a-url"), "feed");
-    }
-
-    // ── reduce_to_apex ────────────────────────────────────────────────────────
-
-    #[test]
-    fn reduce_to_apex_strips_www() {
-        assert_eq!(reduce_to_apex("www.example.com"), "example.com");
-    }
-
-    #[test]
-    fn reduce_to_apex_multi_part_tld_co_uk() {
-        assert_eq!(reduce_to_apex("www.bbc.co.uk"), "bbc.co.uk");
-    }
-
-    #[test]
-    fn reduce_to_apex_already_apex() {
-        assert_eq!(reduce_to_apex("example.com"), "example.com");
-    }
 
     // ── looks_like_image ──────────────────────────────────────────────────────
 

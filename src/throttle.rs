@@ -21,33 +21,31 @@ pub async fn throttled_get(
     url: &str,
     times: &HostTimes,
 ) -> wreq::Result<wreq::Response> {
-    if let Ok(parsed) = url::Url::parse(url) {
-        if let Some(host) = parsed.host_str().map(str::to_owned) {
-            let min_gap = Duration::from_millis(THROTTLE_MS);
+    if let Some(host) = crate::hostname::host(url) {
+        let min_gap = Duration::from_millis(THROTTLE_MS);
 
-            // Phase 1: check if we need to sleep (drop lock before awaiting).
-            let sleep_dur = {
-                let map = times.lock().await;
-                map.get(&host).and_then(|last| {
-                    let elapsed = last.elapsed();
-                    if elapsed < min_gap { Some(min_gap - elapsed) } else { None }
-                })
-            };
+        // Phase 1: check if we need to sleep (drop lock before awaiting).
+        let sleep_dur = {
+            let map = times.lock().await;
+            map.get(&host).and_then(|last| {
+                let elapsed = last.elapsed();
+                if elapsed < min_gap { Some(min_gap - elapsed) } else { None }
+            })
+        };
 
-            if let Some(d) = sleep_dur {
-                tokio::time::sleep(d).await;
-                tracing::debug!(
-                    kind = "throttle_wait",
-                    host = host.as_str(),
-                    wait_ms = d.as_secs_f64() * 1000.0,
-                );
-            }
+        if let Some(d) = sleep_dur {
+            tokio::time::sleep(d).await;
+            tracing::debug!(
+                kind = "throttle_wait",
+                host = host.as_str(),
+                wait_ms = d.as_secs_f64() * 1000.0,
+            );
+        }
 
-            // Phase 2: record that a request is going out now (drop lock before request).
-            {
-                let mut map = times.lock().await;
-                map.insert(host, Instant::now());
-            }
+        // Phase 2: record that a request is going out now (drop lock before request).
+        {
+            let mut map = times.lock().await;
+            map.insert(host, Instant::now());
         }
     }
 
