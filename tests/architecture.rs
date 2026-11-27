@@ -68,15 +68,15 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("error",    &[]),
     ("feed",     &["error", "profile"]),
     ("hostname", &[]),
-    ("images",   &["log", "model", "profile", "throttle"]),
+    ("http",     &["hostname", "profile"]),
+    ("images",   &["http", "log", "model", "profile"]),
     ("log",      &[]),
     ("model",    &[]),
-    ("pipeline", &["config", "feed", "images", "log", "model", "sanitize", "scraper", "throttle"]),
+    ("pipeline", &["config", "feed", "http", "images", "log", "model", "sanitize", "scraper"]),
     ("profile",  &[]),
     ("run",      &["cache", "config", "cover", "epub", "error", "feed", "images", "log", "model", "pipeline"]),
     ("sanitize", &[]),
-    ("scraper",  &["feed", "log", "model", "profile", "sanitize", "throttle"]),
-    ("throttle", &["hostname", "profile"]),
+    ("scraper",  &["feed", "http", "log", "model", "profile", "sanitize"]),
 ];
 
 #[test]

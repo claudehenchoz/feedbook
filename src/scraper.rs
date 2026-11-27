@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use tracing::Instrument as _;
 use ammonia::Builder;
 use chrono::{DateTime, Utc};
 use dom_query::Document;
@@ -7,7 +8,7 @@ use crate::feed::FeedItem;
 use crate::log::LogSink;
 use crate::model::Article;
 use crate::sanitize::sanitize_html;
-use crate::throttle::HostTimes;
+use crate::http::Http;
 
 fn parse_date(s: &str) -> Option<DateTime<Utc>> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
@@ -20,17 +21,15 @@ fn parse_date(s: &str) -> Option<DateTime<Utc>> {
 }
 
 pub async fn scrape_article(
-    client: &wreq::Client,
+    http: &Http,
     item: FeedItem,
     sanitizer: Arc<Builder<'static>>,
-    times: &HostTimes,
     log: LogSink,
     content_selectors: Option<Arc<Vec<String>>>,
     remove_selectors: Option<Arc<Vec<String>>>,
 ) -> Option<Article> {
     let html_opt = {
-        let _http_span = tracing::info_span!("http_fetch").entered();
-        match crate::throttle::throttled_get(client, &item.url, times).await {
+        match http.get_throttled(&item.url).instrument(tracing::info_span!("http_fetch")).await {
             Err(e) => { log.println(&format!("HTTP fetch error ({}): {}", item.url, e)); None }
             Ok(resp) => match resp.text().await {
                 Err(e) => { log.println(&format!("HTTP read error ({}): {}", item.url, e)); None }
@@ -131,7 +130,6 @@ mod tests {
     use super::*;
     use httpmock::prelude::*;
     use crate::sanitize::build_sanitizer;
-    use crate::throttle::new_host_times;
 
     // ── parse_date ────────────────────────────────────────────────────────────
 
@@ -166,9 +164,8 @@ mod tests {
             when.method(GET).path("/article");
             then.status(500);
         });
-        let client = wreq::Client::new();
+        let http = Http::new(wreq::Client::new());
         let sanitizer = build_sanitizer();
-        let times = new_host_times();
         let item = crate::feed::FeedItem {
             url: server.url("/article"),
             title: Some("Test".to_string()),
@@ -176,7 +173,7 @@ mod tests {
             date: None,
         };
         let result = scrape_article(
-            &client, item, sanitizer, &times,
+            &http, item, sanitizer,
             LogSink::new("", None), None, None,
         ).await;
         assert!(result.is_some(), "URL should be cached even on HTTP error status");
@@ -202,9 +199,8 @@ mod tests {
                 .header("content-type", "text/html")
                 .body(html);
         });
-        let client = wreq::Client::new();
+        let http = Http::new(wreq::Client::new());
         let sanitizer = build_sanitizer();
-        let times = new_host_times();
         let item = crate::feed::FeedItem {
             url: server.url("/article"),
             title: Some("Test Article Title".to_string()),
@@ -212,7 +208,7 @@ mod tests {
             date: None,
         };
         let result = scrape_article(
-            &client, item, sanitizer, &times,
+            &http, item, sanitizer,
             LogSink::new("", None), None, None,
         ).await;
         // Should return Some regardless of whether readability extraction succeeded —
