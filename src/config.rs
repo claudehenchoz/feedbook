@@ -1,3 +1,6 @@
+//! Configuration: the TOML schema (an external contract), CLI/feed/defaults
+//! precedence, and resolution of everything a run needs into a `RunPlan`.
+
 use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use crate::cli::Args;
@@ -73,6 +76,7 @@ pub struct RawConfig {
     pub feeds: Vec<RawFeed>,
 }
 
+/// Per-feed settings after applying CLI > feed > defaults > built-in precedence.
 pub struct ResolvedFeedConfig {
     pub url:               String,
     pub name:              Option<String>,
@@ -80,7 +84,6 @@ pub struct ResolvedFeedConfig {
     pub force:             bool,
     pub no_images:         bool,
     pub max_image_width:   u32,
-    pub dbpath:            Option<String>,
     pub kobo:              bool,
     pub outfolder:         Option<String>,
     pub content_selectors: Option<Vec<String>>,
@@ -88,7 +91,113 @@ pub struct ResolvedFeedConfig {
     pub report_times:      bool,
 }
 
-pub fn resolve_path(raw: &str, config_dir: &Path) -> PathBuf {
+impl ResolvedFeedConfig {
+    /// Short human name: the configured `name`, else derived from the feed's domain.
+    /// Used for the cover title and the end-of-run report.
+    pub fn display_name(&self) -> String {
+        self.name.clone().unwrap_or_else(|| crate::hostname::domain_title(&self.url))
+    }
+}
+
+/// Parallelism limits for a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Concurrency {
+    pub feeds:    usize,
+    pub articles: usize,
+    pub images:   usize,
+}
+
+impl Concurrency {
+    /// Defaults picked from available memory and CPU cores (e-readers have
+    /// very little RAM), then overridden by any `[concurrency]` keys.
+    fn detect(overrides: Option<&RawConcurrency>) -> Self {
+        let mut sys = sysinfo::System::new();
+        sys.refresh_memory();
+        let avail_mb = sys.available_memory() / 1024 / 1024;
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+
+        let mut c = if avail_mb < 300 {
+            Concurrency { feeds: 2, articles: 2, images: 2 }
+        } else if avail_mb < 800 {
+            Concurrency { feeds: 3, articles: 3, images: 4 }
+        } else if cores >= 4 {
+            Concurrency { feeds: 5, articles: 5, images: 8 }
+        } else {
+            Concurrency { feeds: 3, articles: 4, images: 6 }
+        };
+        if let Some(o) = overrides {
+            if let Some(f) = o.feeds    { c.feeds    = f; }
+            if let Some(a) = o.articles { c.articles = a; }
+            if let Some(i) = o.images   { c.images   = i; }
+        }
+        c
+    }
+}
+
+/// Everything a run needs, fully resolved from CLI + config file.
+pub struct RunPlan {
+    /// Feeds to process, in config order. Empty means "nothing to do".
+    pub feeds:        Vec<ResolvedFeedConfig>,
+    /// SQLite cache shared by all feeds.
+    pub db_path:      PathBuf,
+    pub concurrency:  Concurrency,
+    /// Mirror log lines to `feedbook.log` next to the binary.
+    pub log_to_file:  bool,
+    /// Print the timing report (`--report-times` or any feed's `report_times`).
+    pub report_times: bool,
+}
+
+/// Loads the config file (if any) and resolves the run.
+pub fn plan_run(args: &Args) -> Result<RunPlan, AppError> {
+    let loaded = load_config(args.config.as_deref())?;
+    let (raw, config_dir) = match &loaded {
+        Some((raw, path)) => (Some(raw), path.parent().unwrap_or(Path::new(".")).to_path_buf()),
+        None => (None, std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))),
+    };
+    let defaults = raw.and_then(|r| r.defaults.clone()).unwrap_or_default();
+
+    let feeds: Vec<ResolvedFeedConfig> = match (raw, &args.url) {
+        (None, None) => return Err(AppError::NoUrl),
+        // --url selects one feed: its config entry if listed, else ad hoc.
+        (_, Some(url)) => {
+            let feed = raw.and_then(|r| r.feeds.iter().find(|f| &f.url == url))
+                .cloned()
+                .unwrap_or_else(|| RawFeed::ad_hoc(url.clone()));
+            vec![merge(args, &defaults, &feed, &config_dir)]
+        }
+        (Some(raw), None) => raw.feeds.iter()
+            .filter(|f| f.enabled.unwrap_or(true))
+            .map(|f| merge(args, &defaults, f, &config_dir))
+            .collect(),
+    };
+
+    let dbpath = args.dbpath.clone()
+        .or_else(|| defaults.dbpath.as_deref().map(|p| resolve_path(p, &config_dir).display().to_string()));
+    let db_path = match dbpath {
+        None => default_db_path()?,
+        Some(p) => {
+            let p = PathBuf::from(p);
+            if p.is_dir() { p.join("feedbook.sql") } else { p }
+        }
+    };
+
+    Ok(RunPlan {
+        report_times: args.report_times.unwrap_or(false) || feeds.iter().any(|f| f.report_times),
+        log_to_file:  args.log.unwrap_or(false) || defaults.log.unwrap_or(false),
+        concurrency:  Concurrency::detect(raw.and_then(|r| r.concurrency.as_ref())),
+        db_path,
+        feeds,
+    })
+}
+
+/// `<local data dir>/feedbook/feedbook.sql`.
+fn default_db_path() -> Result<PathBuf, AppError> {
+    let dir = dirs::data_local_dir()
+        .ok_or_else(|| AppError::Other("Could not find local data directory".to_string()))?;
+    Ok(dir.join("feedbook").join("feedbook.sql"))
+}
+
+fn resolve_path(raw: &str, config_dir: &Path) -> PathBuf {
     if raw.starts_with("~/") || raw.starts_with("~\\") {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         home.join(&raw[2..])
@@ -98,7 +207,7 @@ pub fn resolve_path(raw: &str, config_dir: &Path) -> PathBuf {
     }
 }
 
-pub fn merge(cli: &Args, defaults: &RawDefaults, feed: &RawFeed, config_dir: &Path) -> ResolvedFeedConfig {
+fn merge(cli: &Args, defaults: &RawDefaults, feed: &RawFeed, config_dir: &Path) -> ResolvedFeedConfig {
     let resolve = |s: &str| resolve_path(s, config_dir).display().to_string();
 
     ResolvedFeedConfig {
@@ -108,8 +217,6 @@ pub fn merge(cli: &Args, defaults: &RawDefaults, feed: &RawFeed, config_dir: &Pa
         force:           cli.force.or(feed.force).or(defaults.force).unwrap_or(false),
         no_images:       cli.no_images.or(feed.no_images).or(defaults.no_images).unwrap_or(false),
         max_image_width: cli.max_image_width.or(feed.max_image_width).or(defaults.max_image_width).unwrap_or(460),
-        dbpath:          cli.dbpath.clone()
-                             .or_else(|| defaults.dbpath.as_deref().map(&resolve)),
         kobo:            cli.kobo.or(feed.kobo).or(defaults.kobo).unwrap_or(false),
         outfolder:         cli.outfolder.as_deref().map(&resolve)
                                .or_else(|| feed.outfolder.as_deref().map(&resolve))
@@ -124,7 +231,7 @@ pub fn merge(cli: &Args, defaults: &RawDefaults, feed: &RawFeed, config_dir: &Pa
     }
 }
 
-pub fn load_config(cli_config_path: Option<&str>) -> Result<Option<(RawConfig, PathBuf)>, AppError> {
+fn load_config(cli_config_path: Option<&str>) -> Result<Option<(RawConfig, PathBuf)>, AppError> {
     let path = if let Some(p) = cli_config_path {
         let p = PathBuf::from(p);
         if !p.exists() {
@@ -294,5 +401,100 @@ mod tests {
         let feed = make_feed("https://example.com/rss");
         let cfg = merge(&cli, &defaults, &feed, Path::new("."));
         assert_eq!(cfg.url, "https://example.com/rss");
+    }
+
+    // ── plan_run ──────────────────────────────────────────────────────────────
+
+    fn write_config(dir: &Path, body: &str) -> String {
+        let path = dir.join("feedbook.toml");
+        std::fs::write(&path, body).unwrap();
+        path.display().to_string()
+    }
+
+    #[test]
+    fn plan_run_selects_enabled_feeds_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = blank_args();
+        args.config = Some(write_config(dir.path(), r#"
+            [[feeds]]
+            url = "https://a.example/feed"
+            [[feeds]]
+            url = "https://b.example/feed"
+            enabled = false
+            [[feeds]]
+            url = "https://c.example/feed"
+        "#));
+        let plan = plan_run(&args).unwrap();
+        let urls: Vec<&str> = plan.feeds.iter().map(|f| f.url.as_str()).collect();
+        assert_eq!(urls, ["https://a.example/feed", "https://c.example/feed"]);
+    }
+
+    #[test]
+    fn plan_run_url_picks_matching_entry_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = blank_args();
+        args.config = Some(write_config(dir.path(), r#"
+            [[feeds]]
+            url = "https://a.example/feed"
+            limit = 7
+        "#));
+        args.url = Some("https://a.example/feed".to_string());
+        let plan = plan_run(&args).unwrap();
+        assert_eq!(plan.feeds.len(), 1);
+        assert_eq!(plan.feeds[0].limit, Some(7));
+    }
+
+    #[test]
+    fn plan_run_dbpath_dir_gets_filename_and_is_config_relative() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("data")).unwrap();
+        let mut args = blank_args();
+        args.config = Some(write_config(dir.path(), r#"
+            [defaults]
+            dbpath = "data"
+            log = true
+            [[feeds]]
+            url = "https://a.example/feed"
+            report_times = true
+        "#));
+        let plan = plan_run(&args).unwrap();
+        assert_eq!(plan.db_path, dir.path().join("data").join("feedbook.sql"));
+        assert!(plan.log_to_file);
+        assert!(plan.report_times);
+    }
+
+    #[test]
+    fn plan_run_concurrency_overrides_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = blank_args();
+        args.config = Some(write_config(dir.path(), r#"
+            [concurrency]
+            feeds = 1
+            images = 9
+            [[feeds]]
+            url = "https://a.example/feed"
+        "#));
+        let c = plan_run(&args).unwrap().concurrency;
+        assert_eq!((c.feeds, c.images), (1, 9));
+    }
+
+    #[test]
+    fn plan_run_rejects_per_feed_dbpath() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = blank_args();
+        args.config = Some(write_config(dir.path(), r#"
+            [[feeds]]
+            url = "https://a.example/feed"
+            dbpath = "x.sql"
+        "#));
+        assert!(matches!(plan_run(&args), Err(AppError::ConfigParse { .. })));
+    }
+
+    #[test]
+    fn display_name_prefers_configured_name() {
+        let mut cfg = merge(&blank_args(), &blank_defaults(), &make_feed("https://www.example.com/rss"), Path::new("."));
+        assert_eq!(cfg.display_name(), "example");
+        cfg.name = Some("My Feed".to_string());
+        assert_eq!(cfg.display_name(), "My Feed");
     }
 }
