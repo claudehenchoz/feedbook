@@ -1,7 +1,7 @@
 # Refactor progress (branch `refactor/entropy`, worktree `../feedbook-refactor`)
 
 Started 2026-11-28 from master `9ef65b1`. Baseline: 119 tests, 25 clippy warnings, no CI on push.
-Now: 139 unit tests + 9 architecture rules, clippy clean under `-D warnings`, CI gate on push/PR.
+Now: 142 unit tests + 12 architecture rules (incl. layering and acyclicity), clippy clean under `-D warnings`, CI gate on push/PR.
 
 ## Method per round
 scan → pick entropy → read all callers → choose lowest total complexity → migrate all callers →
@@ -21,9 +21,10 @@ delete replaced code → `clippy -D warnings` + `cargo test` → anti-regression
   PNG, favicon), 3 runs (cold → 304/fingerprint skip → `--kobo` with cached cover): log lines,
   stderr, `--report-times` span names, CPU% figures, DB contents and fingerprint identical;
   KEPUB byte-identical content; EPUB differs only in build timestamp (after T14).
+  Re-run on final HEAD 89432a8: same result.
 
 ## Module map now
 See CLAUDE.md. Dependency graph is declared in `tests/architecture.rs::ALLOWED_DEPS`.
 
 ## Remaining
-Only pending-decision items (P01–P05 in TASKS.md).
+Only pending-decision items (P01–P07 in TASKS.md), including merging this branch (P07).
