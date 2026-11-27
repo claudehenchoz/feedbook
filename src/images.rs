@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::io::Cursor;
-use std::sync::Arc;
 use image::{DynamicImage, ImageFormat};
 use regex::Regex;
 use sha1::{Digest, Sha1};
@@ -179,7 +178,7 @@ pub async fn download_image(
     abs_url:   String,
     max_width: u32,
     times:     &HostTimes,
-    sem:       &Arc<Semaphore>,
+    sem:       &Semaphore,
     log:       LogSink,
 ) -> Option<ProcessedImage> {
     let sem_t = std::time::Instant::now();
