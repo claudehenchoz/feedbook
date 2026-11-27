@@ -21,7 +21,8 @@ delete replaced code → `clippy -D warnings` + `cargo test` → anti-regression
   PNG, favicon), 3 runs (cold → 304/fingerprint skip → `--kobo` with cached cover): log lines,
   stderr, `--report-times` span names, CPU% figures, DB contents and fingerprint identical;
   KEPUB byte-identical content; EPUB differs only in build timestamp (after T14).
-  Re-run on final HEAD 89432a8: same result.
+  Re-run on 89432a8 and on final HEAD 3a43821: same result (KEPUB manifest order differs only
+  because master orders images randomly; the branch sorts them).
 
 ## Module map now
 See CLAUDE.md. Dependency graph is declared in `tests/architecture.rs::ALLOWED_DEPS`.
