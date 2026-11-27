@@ -1,11 +1,12 @@
 //! Per-feed orchestration: one `run_feed` call processes one feed end to end.
 //!
 //! Steps: conditional feed fetch → new items → article pipeline → cache →
-//! fingerprint skip check → embedded images → cover → EPUB.
+//! fingerprint skip check → embedded images → cover → EPUB. The decisions
+//! themselves live in `policy.rs`; this module only gathers inputs and acts.
 //! All DB access stays on this task (the cache connection is `!Send`).
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use chrono::{DateTime, Utc};
 use tracing::Instrument as _;
 use crate::cache::{self, Db};
@@ -13,11 +14,13 @@ use crate::config::{Concurrency, ResolvedFeedConfig};
 use crate::cover::{self, CoverTemplate};
 use crate::epub;
 use crate::error::AppError;
-use crate::feed::{self, FeedItem};
+use crate::feed;
+use crate::model::FeedItem;
 use crate::images;
 use crate::log::LogSink;
 use crate::model::{Article, ProcessedImage};
 use crate::pipeline::ArticlePipeline;
+use crate::policy;
 
 pub enum FeedOutcome {
     Updated { new_articles: usize },
@@ -38,7 +41,7 @@ pub async fn run_feed(
     log.println(&format!("Feed: {}{}", feed.title, if feed.not_modified { " (unchanged)" } else { "" }));
 
     // ── Scrape new articles (+ their images) and cache them ──────────────────
-    let to_fetch = select_new_items(feed.items, &cache::get_cached_urls(&conn, &cfg.url)?, cfg);
+    let to_fetch = policy::select_new_items(feed.items, &cache::get_cached_urls(&conn, &cfg.url)?, cfg);
     let cached_images = if cfg.no_images { HashSet::new() } else { cache::get_cached_image_sha1s(&conn)? };
     let scraped = ArticlePipeline::new(cfg, client, &log, concurrency, cached_images)
         .run(to_fetch)
@@ -58,12 +61,12 @@ pub async fn run_feed(
         return Ok(FeedOutcome::Skipped);
     }
 
-    let output_path = output_path(cfg, &feed.title);
+    let output_path = policy::output_path(cfg, &feed.title);
     let output_display = output_path.display().to_string();
-    let fingerprint = compute_fingerprint(&feed.title, &articles, cfg);
+    let fingerprint = policy::compute_fingerprint(&feed.title, &articles, cfg);
     if !cfg.force {
         let previous = cache::get_fingerprint(&conn, &cfg.url)?;
-        if let Some(prev_path) = up_to_date_output(previous, &fingerprint, |p| Path::new(p).exists()) {
+        if let Some(prev_path) = policy::up_to_date_output(previous, &fingerprint, |p| Path::new(p).exists()) {
             log.println(&format!("Unchanged, skipping rebuild: {}", prev_path));
             return Ok(FeedOutcome::Skipped);
         }
@@ -147,54 +150,6 @@ async fn fetch_feed_state(conn: &Db, client: &wreq::Client, cfg: &ResolvedFeedCo
     })
 }
 
-/// Feed items to scrape: the first `limit` items, minus those already cached
-/// (unless `force`).
-fn select_new_items(mut items: Vec<FeedItem>, cached_urls: &HashSet<String>, cfg: &ResolvedFeedConfig) -> Vec<FeedItem> {
-    if let Some(n) = cfg.limit {
-        items.truncate(n);
-    }
-    items.into_iter().filter(|item| cfg.force || !cached_urls.contains(&item.url)).collect()
-}
-
-/// Rebuild decision: returns the previous output path when it was built from the
-/// same fingerprint and still exists (so the rebuild can be skipped).
-fn up_to_date_output(
-    previous: Option<(String, String)>,
-    fingerprint: &str,
-    exists: impl Fn(&str) -> bool,
-) -> Option<String> {
-    previous.filter(|(fp, path)| fp == fingerprint && exists(path)).map(|(_, path)| path)
-}
-
-fn output_path(cfg: &ResolvedFeedConfig, feed_title: &str) -> PathBuf {
-    let file = epub::derive_output_path(feed_title, cfg.kobo);
-    match &cfg.outfolder {
-        Some(folder) => PathBuf::from(folder).join(file),
-        None => file,
-    }
-}
-
-/// Identifies the EPUB content. Excludes the feed date on purpose: some feeds
-/// (e.g. The Guardian) bump it on every request even when nothing changed.
-fn compute_fingerprint(feed_title: &str, articles: &[Article], cfg: &ResolvedFeedConfig) -> String {
-    use sha1::{Digest, Sha1};
-    let mut h = Sha1::new();
-    h.update(b"v1\n");
-    h.update(feed_title.as_bytes());
-    h.update(b"\n");
-    for article in articles {
-        h.update(article.url.as_bytes());
-        h.update(b"\x1f");
-    }
-    h.update(b"\x1e");
-    h.update(format!("kobo={}\n", cfg.kobo).as_bytes());
-    h.update(format!("no_images={}\n", cfg.no_images).as_bytes());
-    h.update(format!("max_image_width={}\n", cfg.max_image_width).as_bytes());
-    h.update(format!("content_selectors={:?}\n", cfg.content_selectors).as_bytes());
-    h.update(format!("remove_selectors={:?}\n", cfg.remove_selectors).as_bytes());
-    hex::encode(h.finalize())
-}
-
 /// Cached images referenced by `articles`, keyed by image key.
 fn load_epub_images(conn: &Db, cfg: &ResolvedFeedConfig, articles: &[Article]) -> Result<HashMap<String, ProcessedImage>, AppError> {
     if cfg.no_images {
@@ -266,117 +221,4 @@ async fn apply_cover_date(template: CoverTemplate, date: Option<DateTime<Utc>>) 
     .await
     .ok()?
     .ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn make_cfg() -> ResolvedFeedConfig {
-        ResolvedFeedConfig {
-            url: "https://example.com/feed".to_string(),
-            name: None,
-            limit: None,
-            force: false,
-            no_images: false,
-            max_image_width: 460,
-            kobo: true,
-            outfolder: None,
-            content_selectors: None,
-            remove_selectors: None,
-            report_times: false,
-        }
-    }
-
-    fn make_article(url: &str) -> Article {
-        Article { url: url.to_string(), title: None, author: None, date: None, html: None }
-    }
-
-    /// Contract: fingerprints must stay byte-identical across releases, or every
-    /// user's next run rebuilds every EPUB. This value was computed by the
-    /// pre-refactor implementation.
-    #[test]
-    fn fingerprint_value_is_stable() {
-        let articles = vec![make_article("https://example.com/a"), make_article("https://example.com/b")];
-        assert_eq!(compute_fingerprint("My Feed", &articles, &make_cfg()), FINGERPRINT_GOLDEN);
-    }
-
-    const FINGERPRINT_GOLDEN: &str = "3bb7c45ef0a22d34ecd8fe84820bdaf1a393cabf";
-
-    #[test]
-    fn fingerprint_different_article_order() {
-        let cfg = make_cfg();
-        let a = make_article("https://example.com/a");
-        let b = make_article("https://example.com/b");
-        let fp1 = compute_fingerprint("My Feed", &[a.clone(), b.clone()], &cfg);
-        let fp2 = compute_fingerprint("My Feed", &[b, a], &cfg);
-        assert_ne!(fp1, fp2);
-    }
-
-    #[test]
-    fn fingerprint_adding_article_changes() {
-        let cfg = make_cfg();
-        let articles1 = vec![make_article("https://example.com/a")];
-        let articles2 = vec![make_article("https://example.com/a"), make_article("https://example.com/b")];
-        assert_ne!(compute_fingerprint("My Feed", &articles1, &cfg), compute_fingerprint("My Feed", &articles2, &cfg));
-    }
-
-    #[test]
-    fn fingerprint_kobo_toggle_changes() {
-        let mut cfg1 = make_cfg();
-        cfg1.kobo = true;
-        let mut cfg2 = make_cfg();
-        cfg2.kobo = false;
-        let articles = vec![make_article("https://example.com/a")];
-        assert_ne!(compute_fingerprint("My Feed", &articles, &cfg1), compute_fingerprint("My Feed", &articles, &cfg2));
-    }
-
-    #[test]
-    fn fingerprint_content_selectors_change() {
-        let articles = vec![make_article("https://example.com/a")];
-        let mut cfg1 = make_cfg();
-        cfg1.content_selectors = None;
-        let mut cfg2 = make_cfg();
-        cfg2.content_selectors = Some(vec!["article".to_string()]);
-        assert_ne!(compute_fingerprint("My Feed", &articles, &cfg1), compute_fingerprint("My Feed", &articles, &cfg2));
-    }
-
-    fn item(url: &str) -> FeedItem {
-        FeedItem { url: url.to_string(), title: None, author: None, date: None }
-    }
-
-    #[test]
-    fn select_new_items_applies_limit_before_cache_filter() {
-        let mut cfg = make_cfg();
-        cfg.limit = Some(2);
-        let cached: HashSet<String> = ["https://e.x/a".to_string()].into();
-        let picked = select_new_items(vec![item("https://e.x/a"), item("https://e.x/b"), item("https://e.x/c")], &cached, &cfg);
-        let urls: Vec<&str> = picked.iter().map(|i| i.url.as_str()).collect();
-        assert_eq!(urls, ["https://e.x/b"]);
-    }
-
-    #[test]
-    fn select_new_items_force_refetches_cached() {
-        let mut cfg = make_cfg();
-        cfg.force = true;
-        let cached: HashSet<String> = ["https://e.x/a".to_string()].into();
-        assert_eq!(select_new_items(vec![item("https://e.x/a")], &cached, &cfg).len(), 1);
-    }
-
-    #[test]
-    fn up_to_date_requires_same_fingerprint_and_existing_file() {
-        let prev = || Some(("fp1".to_string(), "out.epub".to_string()));
-        assert_eq!(up_to_date_output(prev(), "fp1", |_| true).as_deref(), Some("out.epub"));
-        assert_eq!(up_to_date_output(prev(), "fp2", |_| true), None);
-        assert_eq!(up_to_date_output(prev(), "fp1", |_| false), None);
-        assert_eq!(up_to_date_output(None, "fp1", |_| true), None);
-    }
-
-    #[test]
-    fn output_path_joins_outfolder() {
-        let mut cfg = make_cfg();
-        assert_eq!(output_path(&cfg, "My Feed"), PathBuf::from("my-feed.kepub.epub"));
-        cfg.outfolder = Some("out".to_string());
-        assert_eq!(output_path(&cfg, "My Feed"), PathBuf::from("out").join("my-feed.kepub.epub"));
-    }
 }

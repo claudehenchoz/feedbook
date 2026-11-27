@@ -4,7 +4,7 @@ use ammonia::Builder;
 use chrono::{DateTime, Utc};
 use dom_query::Document;
 use dom_smoothie::Readability;
-use crate::feed::FeedItem;
+use crate::model::FeedItem;
 use crate::log::LogSink;
 use crate::model::Article;
 use crate::sanitize::sanitize_html;
@@ -166,7 +166,7 @@ mod tests {
         });
         let http = Http::new(wreq::Client::new());
         let sanitizer = build_sanitizer();
-        let item = crate::feed::FeedItem {
+        let item = crate::model::FeedItem {
             url: server.url("/article"),
             title: Some("Test".to_string()),
             author: None,
@@ -201,7 +201,7 @@ mod tests {
         });
         let http = Http::new(wreq::Client::new());
         let sanitizer = build_sanitizer();
-        let item = crate::feed::FeedItem {
+        let item = crate::model::FeedItem {
             url: server.url("/article"),
             title: Some("Test Article Title".to_string()),
             author: None,

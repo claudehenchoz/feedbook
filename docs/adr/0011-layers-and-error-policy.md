@@ -13,9 +13,11 @@ Status: accepted (2026-11-28)
 
 `main.rs` is the composition root above all layers.
 
-Decision rules are separated from I/O inside orchestration: `select_new_items`,
-`up_to_date_output`, `compute_fingerprint`, `output_path` are pure functions with
-direct tests; `run_feed` only fetches inputs for them and acts on their result.
+Business rules live in `policy.rs` (layer 1, deps: config + model only): `select_new_items`,
+`up_to_date_output`, `compute_fingerprint`, `output_path`/file naming. They are pure
+functions with direct tests; `policy_is_free_of_io` forbids rusqlite/wreq/tokio/fs/async
+there. `run_feed` only fetches their inputs and acts on their results. `FeedItem` moved to
+`model` so the scraper no longer depends on the feed parser.
 A deeper ports-and-adapters split (traits for cache/HTTP) was considered and rejected:
 there is exactly one implementation of each, and the existing httpmock/`:memory:` tests
 already cover the services, so traits would be shallow pass-through layers.

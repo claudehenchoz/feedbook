@@ -66,17 +66,18 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("cover",    &["error", "hostname"]),
     ("epub",     &["error", "images", "model"]),
     ("error",    &[]),
-    ("feed",     &["error", "profile"]),
+    ("feed",     &["error", "model", "profile"]),
     ("hostname", &[]),
     ("http",     &["hostname", "profile"]),
     ("images",   &["http", "log", "model", "profile"]),
     ("log",      &[]),
     ("model",    &[]),
-    ("pipeline", &["config", "feed", "http", "images", "log", "model", "sanitize", "scraper"]),
+    ("pipeline", &["config", "http", "images", "log", "model", "sanitize", "scraper"]),
+    ("policy",   &["config", "model"]),
     ("profile",  &[]),
-    ("run",      &["cache", "config", "cover", "epub", "error", "feed", "images", "log", "model", "pipeline"]),
+    ("run",      &["cache", "config", "cover", "epub", "error", "feed", "images", "log", "model", "pipeline", "policy"]),
     ("sanitize", &[]),
-    ("scraper",  &["feed", "http", "log", "model", "profile", "sanitize"]),
+    ("scraper",  &["http", "log", "model", "profile", "sanitize"]),
 ];
 
 #[test]
@@ -106,7 +107,7 @@ fn module_dependencies_match_declared_graph() {
 ///   2 orchestration — sequencing of services for one feed
 const LAYERS: &[(&str, u8)] = &[
     ("cli", 0), ("error", 0), ("hostname", 0), ("log", 0), ("model", 0), ("profile", 0), ("sanitize", 0),
-    ("cache", 1), ("config", 1), ("cover", 1), ("epub", 1), ("feed", 1), ("http", 1), ("images", 1), ("scraper", 1),
+    ("cache", 1), ("config", 1), ("policy", 1), ("cover", 1), ("epub", 1), ("feed", 1), ("http", 1), ("images", 1), ("scraper", 1),
     ("pipeline", 2), ("run", 2),
 ];
 
@@ -284,4 +285,14 @@ fn stored_date_encoding_only_in_cache() {
         .map(|(path, _)| path)
         .collect();
     assert!(offenders.is_empty(), "date (de)serialization outside cache.rs in: {offenders:?}");
+}
+
+/// ADR-0011: business rules (policy.rs) stay free of storage, network and runtime.
+#[test]
+fn policy_is_free_of_io() {
+    let (_, src) = sources().into_iter().find(|(p, _)| p == "src/policy.rs").expect("policy.rs");
+    let code = production_code(&src);
+    let banned = ["rusqlite", "wreq", "tokio", "std::fs", "async fn", "crate::cache", "crate::http"];
+    let found: Vec<&str> = banned.iter().copied().filter(|b| code.contains(b)).collect();
+    assert!(found.is_empty(), "policy.rs must stay pure, found: {found:?}");
 }

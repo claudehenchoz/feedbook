@@ -25,6 +25,7 @@ Status: `done` · `pending-decision` (needs owner input; deliberately not done a
 | P03 | config | Feed option fields are declared 4× (Args, RawDefaults, RawFeed, ResolvedFeedConfig). serde `flatten` is incompatible with `deny_unknown_fields`; unifying needs a declarative macro or the `serde_ignored` crate — readability/dependency trade-off | pending-decision | — |
 | P04 | http | Throttle is per feed; two feeds on one host can still hit it concurrently. A run-wide throttle is more polite but slows such runs | pending-decision | — |
 | T17 | domain | Layer rules + acyclic/stale-edge checks; pure decision functions in run.rs; font loading deduped; ADR-0011 | done | (this round) |
+| T18 | domain | `policy.rs`: business rules extracted from run.rs/epub.rs, purity enforced; `FeedItem` → model | done | (this round) |
 | P05 | behavior | A template render failure skips the whole feed (`Skipped`) rather than building without a cover. Only reachable on embedded-font load failure; kept as-is | pending-decision | — |
 | P06 | errors | No retries/backoff anywhere (next run is the retry). Adding them changes timing and politeness | pending-decision | — |
 | P07 | delivery | Merge `refactor/entropy` into master (and push) | pending-decision | — |

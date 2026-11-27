@@ -23,3 +23,12 @@ pub struct ProcessedImage {
     pub filename:     String, // e.g. "images/deadbeef....jpeg"
     pub data:         Vec<u8>,
 }
+
+/// One entry from a feed: where the article lives plus the feed's own metadata
+/// (used when the article page provides none).
+pub struct FeedItem {
+    pub url: String,
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub date: Option<DateTime<Utc>>,
+}

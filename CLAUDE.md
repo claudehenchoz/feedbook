@@ -38,9 +38,10 @@ pipeline  ArticlePipeline: scrape each item, then that article's images, bounded
 | `images.rs` | `ImageRef` (img refs in XHTML, `key()` = SHA-1 of absolute URL), download/resize/encode |
 | `cache.rs` | **all** SQL: schema/migrations, retention (`TTL_SECS`, `MAX_ARTICLES_PER_FEED`), typed reads/writes. `Db` is `!Send` — keep it on the task that opened it |
 | `cover.rs` | favicon discovery, cover template render, date overlay, template validation |
-| `epub.rs` | chapter XHTML, Kobo spans, rbook write, output file naming |
+| `epub.rs` | chapter XHTML, Kobo spans, rbook write |
 | `http.rs` | client configuration + per-host throttle (`get_throttled`) |
-| `model.rs` | plain data shared by stages: `Article`, `ProcessedImage` |
+| `policy.rs` | business rules, no I/O: which items to scrape, rebuild decision, fingerprint, output naming |
+| `model.rs` | plain data shared by stages: `FeedItem`, `Article`, `ProcessedImage` |
 | `log.rs` | user-facing lines (`LogSink`, stdout/stderr + optional `feedbook.log`) |
 | `profile.rs` | `--report-times` tracing layer and its typed event API (`cpu_timed`, `record_*`) |
 | `hostname.rs` | URL → host / apex / display title |
