@@ -34,7 +34,7 @@ kobo            = false               # produce KEPUB by default?
 no_images       = false               # strip images by default?
 max_image_width = 460                 # resize wider images to this
 force           = false               # re-fetch even cached articles?
-report_times    = false               # print [TIMING] lines for each pipeline stage?
+report_times    = false               # print a per-stage timing table at the end?
 log             = false               # write feedbook.log (next to binary) for every run?
 
 # ============================================================

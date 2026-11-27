@@ -112,7 +112,7 @@ All keys are optional except `url` on each feed.
 | `force`             | bool             | `false`          | Re-fetch articles already in the cache                              |
 | `content_selectors` | array of strings | —                | CSS selectors for the article body; bypasses Readability when set   |
 | `remove_selectors`  | array of strings | —                | CSS selectors for elements to strip before extraction               |
-| `report_times`      | bool             | `false`          | Print `[TIMING]` lines for each pipeline stage                      |
+| `report_times`      | bool             | `false`          | Print a per-stage timing table at the end of the run                 |
 | `log`               | bool             | `false`          | Write a timestamped `feedbook.log` next to the binary every run     |
 
 ## Command-line flags
