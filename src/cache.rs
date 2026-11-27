@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rusqlite::{Connection, params};
 use crate::error::AppError;
 use crate::model::{Article, ProcessedImage};
@@ -13,6 +13,15 @@ const TTL_SECS: i64 = 90 * 24 * 60 * 60;
 
 /// Per-feed cap on cached articles (most recently fetched kept).
 const MAX_ARTICLES_PER_FEED: i64 = 500;
+
+// Dates are stored as RFC 3339 text; these two functions are the only encoding.
+fn encode_date(d: &DateTime<Utc>) -> String {
+    d.to_rfc3339()
+}
+
+fn decode_date(s: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.with_timezone(&Utc))
+}
 
 /// Handle to the cache. Not `Send`: keep it on the task that opened it.
 pub type Db = Connection;
@@ -151,7 +160,7 @@ fn insert_article(
             article.url,
             article.title,
             article.author,
-            article.date.map(|d| d.to_rfc3339()),
+            article.date.as_ref().map(encode_date),
             article.html,
             fetched_at,
         ],
@@ -178,11 +187,7 @@ pub fn load_articles(
             let author: Option<String> = row.get(2)?;
             let date_iso: Option<String> = row.get(3)?;
             let html: Option<String> = row.get(4)?;
-            let date = date_iso.and_then(|s| {
-                chrono::DateTime::parse_from_rfc3339(&s)
-                    .ok()
-                    .map(|dt| dt.with_timezone(&chrono::Utc))
-            });
+            let date = date_iso.as_deref().and_then(decode_date);
             Ok(Article { url, title, author, date, html })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -278,7 +283,7 @@ pub struct FeedHeaders {
     pub etag:          Option<String>,
     pub last_modified: Option<String>,
     pub feed_title:    Option<String>,
-    pub feed_date:     Option<String>,
+    pub feed_date:     Option<DateTime<Utc>>,
     pub feed_link:     Option<String>,
 }
 
@@ -292,7 +297,7 @@ pub fn get_feed_headers(conn: &Connection, feed_url: &str) -> Result<Option<Feed
             etag:          row.get(0)?,
             last_modified: row.get(1)?,
             feed_title:    row.get(2)?,
-            feed_date:     row.get(3)?,
+            feed_date:     row.get::<_, Option<String>>(3)?.as_deref().and_then(decode_date),
             feed_link:     row.get(4)?,
         }));
     }
@@ -303,7 +308,7 @@ pub fn store_feed_headers(conn: &Connection, feed_url: &str, h: &FeedHeaders) ->
     conn.execute(
         "INSERT OR REPLACE INTO feed_headers (feed_url, etag, last_modified, feed_title, feed_date, feed_link)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![feed_url, h.etag, h.last_modified, h.feed_title, h.feed_date, h.feed_link],
+        params![feed_url, h.etag, h.last_modified, h.feed_title, h.feed_date.as_ref().map(encode_date), h.feed_link],
     )?;
     Ok(())
 }
@@ -574,7 +579,7 @@ mod tests {
             etag:          Some("\"abc123\"".to_string()),
             last_modified: Some("Mon, 01 Jan 2024 00:00:00 GMT".to_string()),
             feed_title:    Some("My Feed".to_string()),
-            feed_date:     Some("2024-01-01T00:00:00Z".to_string()),
+            feed_date:     decode_date("2024-01-01T00:00:00Z"),
             feed_link:     Some("https://example.com/".to_string()),
         };
         store_feed_headers(&conn, "https://example.com/feed", &h).unwrap();
@@ -582,7 +587,8 @@ mod tests {
         assert_eq!(result.etag.as_deref(), Some("\"abc123\""));
         assert_eq!(result.last_modified.as_deref(), Some("Mon, 01 Jan 2024 00:00:00 GMT"));
         assert_eq!(result.feed_title.as_deref(), Some("My Feed"));
-        assert_eq!(result.feed_date.as_deref(), Some("2024-01-01T00:00:00Z"));
+        assert_eq!(result.feed_date, decode_date("2024-01-01T00:00:00Z"));
+        assert!(result.feed_date.is_some());
         assert_eq!(result.feed_link.as_deref(), Some("https://example.com/"));
     }
 

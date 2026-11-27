@@ -203,3 +203,18 @@ fn console_output_only_via_log_sink() {
         .collect();
     assert!(offenders.is_empty(), "use LogSink instead of println!/eprintln! in: {offenders:?}");
 }
+
+/// ADR-0006: the cache's date encoding (RFC 3339 text) is private to cache.rs.
+/// scraper.rs parses dates found in scraped page metadata, which is input, not storage.
+#[test]
+fn stored_date_encoding_only_in_cache() {
+    let allowed = ["src/cache.rs", "src/scraper.rs"];
+    let offenders: Vec<String> = sources().into_iter()
+        .filter(|(path, src)| {
+            let code = production_code(src);
+            !allowed.contains(&path.as_str()) && (code.contains("to_rfc3339") || code.contains("parse_from_rfc3339"))
+        })
+        .map(|(path, _)| path)
+        .collect();
+    assert!(offenders.is_empty(), "date (de)serialization outside cache.rs in: {offenders:?}");
+}

@@ -20,3 +20,7 @@ cover.rs to purge stale templates. main.rs opened transactions itself.
 
 ## Consequences
 Schema is unchanged; existing caches keep working. Pruning outcome per run is identical.
+
+## Addendum (2026-11-28)
+`FeedHeaders.feed_date` is a typed `DateTime<Utc>`; `encode_date`/`decode_date` in cache.rs are the only
+storage encoding (previously run.rs serialized and re-parsed it). Enforced by `stored_date_encoding_only_in_cache`.
