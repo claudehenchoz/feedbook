@@ -10,12 +10,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test
+    uses: ./.github/workflows/ci.yml
 
   # Merged Kobo and Kindle ARMv7 since they share the exact same target
   build-armv7-readers:
