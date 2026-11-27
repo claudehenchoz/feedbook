@@ -256,14 +256,14 @@ async fn run_feed(
                                             let host_times = host_times.clone();
                                             let image_sem  = image_sem.clone();
                                             let run_log    = run_log.clone();
-                                            move |(raw_src, abs_url)| {
+                                            move |(_raw_src, abs_url)| {
                                                 let client     = client.clone();
                                                 let host_times = host_times.clone();
                                                 let image_sem  = image_sem.clone();
                                                 let run_log    = run_log.clone();
                                                 async move {
                                                     images::download_image(
-                                                        &client, raw_src, abs_url,
+                                                        &client, abs_url,
                                                         max_w, &host_times, &image_sem,
                                                         run_log,
                                                     ).await

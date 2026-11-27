@@ -81,3 +81,15 @@ fn host_parsing_only_in_hostname_module() {
         .collect();
     assert!(offenders.is_empty(), "use crate::hostname instead of .host_str() in: {offenders:?}");
 }
+
+/// ADR-0003: profiling events are emitted only through `profile.rs`'s typed API.
+#[test]
+fn profiling_events_only_via_profile_module() {
+    let offenders: Vec<String> = sources().into_iter()
+        .filter(|(path, src)| {
+            path != "src/profile.rs" && (src.contains("kind = \"") || src.contains("cpu_time::"))
+        })
+        .map(|(path, _)| path)
+        .collect();
+    assert!(offenders.is_empty(), "use crate::profile::{{cpu_timed, record_*}} in: {offenders:?}");
+}

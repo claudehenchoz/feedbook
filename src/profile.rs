@@ -3,6 +3,54 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tracing::span::Id;
 
+// ── Event contract ────────────────────────────────────────────────────────────
+//
+// Producers call the `record_*` / `cpu_timed` functions below; the layer
+// matches on the same constants. This is the only place event kinds are named.
+
+const KIND_CPU_TIME:        &str = "cpu_time";
+const KIND_SEM_WAIT:        &str = "sem_wait";
+const KIND_THROTTLE_WAIT:   &str = "throttle_wait";
+const KIND_IMAGE_FAST_PATH: &str = "image_fast_path";
+const KIND_IMAGE_SLOW_PATH: &str = "image_slow_path";
+
+/// Runs `f` and attributes its thread CPU time to the current span
+/// (reported as CPU% in `--report-times`).
+pub fn cpu_timed<T>(f: impl FnOnce() -> T) -> T {
+    let start = cpu_time::ThreadTime::now();
+    let result = f();
+    let cpu_ms = start.elapsed().as_secs_f64() * 1000.0;
+    tracing::debug!(kind = KIND_CPU_TIME, cpu_ms);
+    result
+}
+
+/// Time spent waiting for an image-download permit.
+pub fn record_sem_wait(wait: Duration) {
+    tracing::debug!(kind = KIND_SEM_WAIT, wait_ms = wait.as_secs_f64() * 1000.0);
+}
+
+/// Time spent sleeping to respect the per-host request gap.
+pub fn record_throttle_wait(host: &str, wait: Duration) {
+    tracing::debug!(kind = KIND_THROTTLE_WAIT, host, wait_ms = wait.as_secs_f64() * 1000.0);
+}
+
+/// Which image-processing path an image took.
+pub enum ImagePath {
+    /// Shipped as downloaded (SVG, or JPEG/PNG already narrow enough).
+    Fast,
+    /// Decoded, possibly resized, re-encoded.
+    Slow,
+}
+
+pub fn record_image_path(path: ImagePath) {
+    match path {
+        ImagePath::Fast => tracing::debug!(kind = KIND_IMAGE_FAST_PATH),
+        ImagePath::Slow => tracing::debug!(kind = KIND_IMAGE_SLOW_PATH),
+    }
+}
+
+// ── Layer ─────────────────────────────────────────────────────────────────────
+
 struct ProfileState {
     spans:       HashMap<u64, (Instant, &'static str)>,
     cpu_pending: HashMap<u64, f64>,
@@ -89,7 +137,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ProfileLayer {
     fn on_event(
         &self,
         event: &tracing::Event<'_>,
-        _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
     ) {
         let mut fields = EventFields { kind: None, host: None, cpu_ms: None, wait_ms: None };
         event.record(&mut fields);
@@ -101,12 +149,12 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ProfileLayer {
 
         let mut state = self.inner.lock().unwrap();
         match kind {
-            "cpu_time" => {
-                if let (Some(cpu_ms), Some(id)) = (fields.cpu_ms, tracing::Span::current().id()) {
+            KIND_CPU_TIME => {
+                if let (Some(cpu_ms), Some(id)) = (fields.cpu_ms, ctx.current_span().id().cloned()) {
                     state.cpu_pending.insert(id.into_u64(), cpu_ms);
                 }
             }
-            "sem_wait" => {
+            KIND_SEM_WAIT => {
                 if let Some(wait_ms) = fields.wait_ms {
                     state.wait_events.push(WaitEvent {
                         kind: "sem.images".to_owned(),
@@ -114,7 +162,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ProfileLayer {
                     });
                 }
             }
-            "throttle_wait" => {
+            KIND_THROTTLE_WAIT => {
                 if let Some(wait_ms) = fields.wait_ms {
                     let host = fields.host.unwrap_or_else(|| "unknown".to_owned());
                     state.wait_events.push(WaitEvent {
@@ -123,8 +171,8 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ProfileLayer {
                     });
                 }
             }
-            "image_fast_path" => state.path_fast += 1,
-            "image_slow_path" => state.path_slow += 1,
+            KIND_IMAGE_FAST_PATH => state.path_fast += 1,
+            KIND_IMAGE_SLOW_PATH => state.path_slow += 1,
             _ => {}
         }
     }
@@ -235,5 +283,35 @@ impl ProfileHandle {
             println!();
             println!("IMAGE PATHS   fast: {fast}   slow: {slow}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    /// Contract: every `record_*` producer is understood by the layer.
+    #[test]
+    fn recorded_events_reach_the_layer() {
+        let (layer, handle) = new_profile_layer();
+        let subscriber = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!("work");
+            let _enter = span.enter();
+            assert_eq!(cpu_timed(|| 41 + 1), 42);
+            record_sem_wait(Duration::from_millis(3));
+            record_throttle_wait("example.com", Duration::from_millis(5));
+            record_image_path(ImagePath::Fast);
+            record_image_path(ImagePath::Slow);
+            record_image_path(ImagePath::Slow);
+        });
+
+        let state = handle.inner.lock().unwrap();
+        let kinds: Vec<&str> = state.wait_events.iter().map(|w| w.kind.as_str()).collect();
+        assert_eq!(kinds, ["sem.images", "throttle.example.com"]);
+        assert_eq!((state.path_fast, state.path_slow), (1, 2));
+        let work = state.completed.iter().find(|s| s.name == "work").expect("span recorded");
+        assert!(work.cpu_ms.is_some(), "cpu_timed must attach CPU time to the current span");
     }
 }
