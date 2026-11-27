@@ -1,5 +1,6 @@
-//! Configuration: the TOML schema (an external contract), CLI/feed/defaults
-//! precedence, and resolution of everything a run needs into a `RunPlan`.
+//! Configuration: the TOML schema (an external contract, private to this module),
+//! CLI > feed > defaults precedence, and resolution of everything a run needs
+//! into a `RunPlan`. `plan_run` is the only entry point.
 
 use std::path::{Path, PathBuf};
 use serde::Deserialize;
@@ -8,48 +9,48 @@ use crate::error::AppError;
 
 #[derive(Debug, Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
-pub struct RawConcurrency {
-    pub feeds:    Option<usize>,
-    pub articles: Option<usize>,
-    pub images:   Option<usize>,
+struct RawConcurrency {
+    feeds:    Option<usize>,
+    articles: Option<usize>,
+    images:   Option<usize>,
 }
 
 #[derive(Debug, Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
-pub struct RawDefaults {
-    pub outfolder:       Option<String>,
-    pub dbpath:          Option<String>,
-    pub limit:           Option<usize>,
-    pub kobo:            Option<bool>,
-    pub no_images:       Option<bool>,
-    pub max_image_width: Option<u32>,
-    pub force:             Option<bool>,
-    pub content_selectors: Option<Vec<String>>,
-    pub remove_selectors:  Option<Vec<String>>,
-    pub report_times:      Option<bool>,
-    pub log:               Option<bool>,
+struct RawDefaults {
+    outfolder:       Option<String>,
+    dbpath:          Option<String>,
+    limit:           Option<usize>,
+    kobo:            Option<bool>,
+    no_images:       Option<bool>,
+    max_image_width: Option<u32>,
+    force:             Option<bool>,
+    content_selectors: Option<Vec<String>>,
+    remove_selectors:  Option<Vec<String>>,
+    report_times:      Option<bool>,
+    log:               Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
-pub struct RawFeed {
-    pub url:             String,
-    pub name:            Option<String>,
-    pub enabled:         Option<bool>,
-    pub limit:           Option<usize>,
-    pub kobo:            Option<bool>,
-    pub no_images:       Option<bool>,
-    pub max_image_width: Option<u32>,
-    pub force:             Option<bool>,
-    pub outfolder:         Option<String>,
-    pub content_selectors: Option<Vec<String>>,
-    pub remove_selectors:  Option<Vec<String>>,
-    pub report_times:      Option<bool>,
+struct RawFeed {
+    url:             String,
+    name:            Option<String>,
+    enabled:         Option<bool>,
+    limit:           Option<usize>,
+    kobo:            Option<bool>,
+    no_images:       Option<bool>,
+    max_image_width: Option<u32>,
+    force:             Option<bool>,
+    outfolder:         Option<String>,
+    content_selectors: Option<Vec<String>>,
+    remove_selectors:  Option<Vec<String>>,
+    report_times:      Option<bool>,
     // dbpath intentionally absent — deny_unknown_fields rejects it with a clear error
 }
 
 impl RawFeed {
-    pub fn ad_hoc(url: String) -> Self {
+    fn ad_hoc(url: String) -> Self {
         Self {
             url,
             name: None,
@@ -69,11 +70,11 @@ impl RawFeed {
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-pub struct RawConfig {
-    pub defaults:    Option<RawDefaults>,
-    pub concurrency: Option<RawConcurrency>,
+struct RawConfig {
+    defaults:    Option<RawDefaults>,
+    concurrency: Option<RawConcurrency>,
     #[serde(default)]
-    pub feeds: Vec<RawFeed>,
+    feeds: Vec<RawFeed>,
 }
 
 /// Per-feed settings after applying CLI > feed > defaults > built-in precedence.
