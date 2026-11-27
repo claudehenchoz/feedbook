@@ -97,7 +97,7 @@ async fn try_favicon_from_base(client: &wreq::Client, base: &url::Url) -> Option
                         };
                         let size = node
                             .attr("sizes")
-                            .and_then(|s| s.split(|c: char| c == 'x' || c == 'X').next().map(|n| n.to_string()))
+                            .and_then(|s| s.split(['x', 'X']).next().map(|n| n.to_string()))
                             .and_then(|n| n.trim().parse::<u32>().ok())
                             .unwrap_or(*default_size);
                         candidates.push((size, abs));
@@ -117,7 +117,7 @@ async fn try_favicon_from_base(client: &wreq::Client, base: &url::Url) -> Option
     }
 
     // Sort largest-first, dedupe by URL while preserving order
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
     let mut seen = std::collections::HashSet::new();
     candidates.retain(|(_, u)| seen.insert(u.clone()));
 

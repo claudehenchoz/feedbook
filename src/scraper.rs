@@ -65,7 +65,7 @@ pub async fn scrape_article(
             let mut extracted = String::new();
             for sel in content_sels.iter() {
                 for node in doc.select(sel).iter() {
-                    extracted.push_str(&node.html().to_string());
+                    extracted.push_str(node.html().as_ref());
                     extracted.push('\n');
                 }
             }

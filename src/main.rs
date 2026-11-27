@@ -303,9 +303,9 @@ async fn run_feed(
         let tx = conn.transaction()?;
         for (article, article_images) in &pipeline_result {
             for img in article_images {
-                cache::insert_image(&*tx, img)?;
+                cache::insert_image(&tx, img)?;
             }
-            cache::insert_article(&*tx, &cfg.url, article)?;
+            cache::insert_article(&tx, &cfg.url, article)?;
         }
         tx.commit()?;
     }

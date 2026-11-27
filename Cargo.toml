@@ -2,6 +2,7 @@
 name = "feedbook"
 version = "0.2.3"
 edition = "2024"
+rust-version = "1.85"
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
