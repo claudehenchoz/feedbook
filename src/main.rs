@@ -11,6 +11,7 @@ mod images;
 mod log;
 mod model;
 mod pipeline;
+mod policy;
 mod profile;
 mod run;
 mod sanitize;

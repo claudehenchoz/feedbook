@@ -8,7 +8,7 @@ use futures::StreamExt;
 use tokio::sync::Semaphore;
 use tracing::Instrument as _;
 use crate::config::{Concurrency, ResolvedFeedConfig};
-use crate::feed::FeedItem;
+use crate::model::FeedItem;
 use crate::http::Http;
 use crate::images::{self, ImageRef};
 use crate::log::LogSink;

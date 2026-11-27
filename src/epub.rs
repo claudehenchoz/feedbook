@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::Path;
 use rbook::epub::{Epub, EpubChapter};
 use crate::error::AppError;
 use crate::images;
@@ -31,25 +31,6 @@ p.article-meta {
     height: auto;
 }
 "#;
-
-pub fn derive_output_path(feed_title: &str, kobo: bool) -> PathBuf {
-    let slug: String = feed_title
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '-' })
-        .collect::<String>()
-        .split('-')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    let slug = if slug.is_empty() {
-        "feed".to_string()
-    } else {
-        slug
-    };
-    let ext = if kobo { "kepub.epub" } else { "epub" };
-    PathBuf::from(format!("{}.{}", slug, ext))
-}
 
 fn inject_kobo_spans(xhtml: &str, chapter: usize) -> String {
     let mut out = String::with_capacity((xhtml.len() as f64 * 1.3) as usize);
@@ -220,7 +201,7 @@ pub fn build_epub(
     articles:    &[Article],
     epub_images: &HashMap<String, ProcessedImage>,
     cover_png:   Option<Vec<u8>>,
-    output_path: &PathBuf,
+    output_path: &Path,
     kobo:        bool,
 ) -> Result<(), AppError> {
     let article_chapters: Vec<EpubChapter> = {
@@ -292,38 +273,6 @@ mod tests {
                 .with_timezone(&chrono::Utc)),
             html: Some("<p>Article body content.</p>".to_string()),
         }
-    }
-
-    // ── derive_output_path ────────────────────────────────────────────────────
-
-    #[test]
-    fn derive_output_path_simple() {
-        let path = derive_output_path("My Feed", false);
-        assert_eq!(path, PathBuf::from("my-feed.epub"));
-    }
-
-    #[test]
-    fn derive_output_path_kobo() {
-        let path = derive_output_path("My Feed", true);
-        assert_eq!(path, PathBuf::from("my-feed.kepub.epub"));
-    }
-
-    #[test]
-    fn derive_output_path_collapses_separators() {
-        let path = derive_output_path("Hello -- World", false);
-        assert_eq!(path, PathBuf::from("hello-world.epub"));
-    }
-
-    #[test]
-    fn derive_output_path_empty_title_uses_feed() {
-        let path = derive_output_path("", false);
-        assert_eq!(path, PathBuf::from("feed.epub"));
-    }
-
-    #[test]
-    fn derive_output_path_special_chars_stripped() {
-        let path = derive_output_path("Tech & Science!", false);
-        assert_eq!(path, PathBuf::from("tech-science.epub"));
     }
 
     // ── escape_html ───────────────────────────────────────────────────────────

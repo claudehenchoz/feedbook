@@ -1,15 +1,9 @@
 use chrono::{DateTime, Utc};
 use crate::error::AppError;
+use crate::model::FeedItem;
 
 /// Title used when neither the feed nor the cache provides one.
 pub const DEFAULT_TITLE: &str = "Feed";
-
-pub struct FeedItem {
-    pub url: String,
-    pub title: Option<String>,
-    pub author: Option<String>,
-    pub date: Option<DateTime<Utc>>,
-}
 
 pub struct FeedData {
     pub title: String,
