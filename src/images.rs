@@ -16,9 +16,26 @@ pub fn url_sha1(url: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Extracts `(raw_src_attr, absolute_url)` pairs from sanitized XHTML.
+/// An `<img>` reference found in an article's sanitized XHTML.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageRef {
+    /// The `src` attribute exactly as written in the HTML (entity-encoded);
+    /// used to rewrite the tag at EPUB build time.
+    pub src: String,
+    /// Absolute, entity-decoded http(s) URL; what gets downloaded.
+    pub url: String,
+}
+
+impl ImageRef {
+    /// Cache/EPUB key for this image (SHA-1 of the absolute URL).
+    pub fn key(&self) -> String {
+        url_sha1(&self.url)
+    }
+}
+
+/// Extracts downloadable image references from sanitized XHTML.
 /// Ammonia always double-quotes attributes, so we can rely on `src="..."`.
-pub fn extract_image_urls(html: &str, article_url: &str) -> Vec<(String, String)> {
+pub fn image_refs(html: &str, article_url: &str) -> Vec<ImageRef> {
     static IMG_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let re = IMG_RE.get_or_init(|| {
         Regex::new(r#"(?i)<img\b[^>]*?\bsrc="([^"]*)""#).unwrap()
@@ -66,10 +83,7 @@ pub fn extract_image_urls(html: &str, article_url: &str) -> Vec<(String, String)
                     Err(_) => return None,
                 }
             };
-            // Return (original raw src, decoded absolute URL).
-            // raw is the map key that matches what's in the HTML.
-            // abs is what we actually fetch, and what url_sha1 is computed on.
-            Some((raw, abs))
+            Some(ImageRef { src: raw, url: abs })
         })
         .collect()
 }
@@ -151,48 +165,6 @@ pub fn strip_external_imgs(html: &str) -> String {
 
         // 3. Otherwise, it's a valid local image — keep it
         tag.to_string()
-    })
-    .into_owned()
-}
-
-/// Neutralizes `data-*` attributes whose values could be misinterpreted as image
-/// sources by dom_smoothie's `fix_lazy_images` pass. That pass copies any
-/// attribute value containing an image-extension substring into `src` or `srcset`,
-/// which corrupts `src` when sites put JSON blobs (Substack's `data-attrs`) or
-/// bare filenames (Rock Paper Shotgun's `data-uri`) on their img tags.
-///
-/// We blank the value rather than remove the attribute to keep surrounding HTML
-/// well-formed and minimize churn.
-pub fn sanitize_data_attrs(html: &str) -> String {
-    static ATTR_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let re = ATTR_RE.get_or_init(|| {
-        // Matches: data-foo="value" — any data-* attribute with a double-quoted value.
-        Regex::new(r#"(data-[a-zA-Z0-9_:.\-]*)="([^"]*)""#).unwrap()
-    });
-
-    // Image extensions dom_smoothie's heuristic keys on.
-    const IMG_EXTS: &[&str] = &[
-        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp", ".svg",
-    ];
-
-    re.replace_all(html, |caps: &regex::Captures| {
-        let name = &caps[1];
-        let value = &caps[2];
-        let lower = value.to_ascii_lowercase();
-
-        // Blank if the value contains structural JSON characters (Substack case)
-        // OR any image extension substring (Rock Paper Shotgun case, and the
-        // general pattern of data-* attrs whose values dom_smoothie would grab).
-        let looks_like_image_hint =
-            value.contains('{')
-            || value.contains("&quot;")
-            || IMG_EXTS.iter().any(|ext| lower.contains(ext));
-
-        if looks_like_image_hint {
-            format!(r#"{}="""#, name)
-        } else {
-            caps[0].to_string()
-        }
     })
     .into_owned()
 }
@@ -366,6 +338,12 @@ mod tests {
     }
 
     #[test]
+    fn image_ref_key_is_sha1_of_absolute_url() {
+        let r = ImageRef { src: "a&amp;b".into(), url: "https://x.example/a&b".into() };
+        assert_eq!(r.key(), url_sha1("https://x.example/a&b"));
+    }
+
+    #[test]
     fn url_sha1_different_urls_produce_different_hashes() {
         let h1 = url_sha1("https://example.com/a.jpg");
         let h2 = url_sha1("https://example.com/b.jpg");
@@ -402,50 +380,50 @@ mod tests {
     }
 
     #[test]
-    fn extract_image_urls_absolute() {
+    fn image_refs_absolute() {
         let html = r#"<img src="https://cdn.example.com/photo.jpg" />"#;
-        let pairs = extract_image_urls(html, "https://example.com/article");
+        let pairs = image_refs(html, "https://example.com/article");
         assert_eq!(pairs.len(), 1);
-        assert_eq!(pairs[0].0, "https://cdn.example.com/photo.jpg");
-        assert_eq!(pairs[0].1, "https://cdn.example.com/photo.jpg");
+        assert_eq!(pairs[0].src, "https://cdn.example.com/photo.jpg");
+        assert_eq!(pairs[0].url, "https://cdn.example.com/photo.jpg");
     }
 
     #[test]
-    fn extract_image_urls_relative_resolved() {
+    fn image_refs_relative_resolved() {
         let html = r#"<img src="../images/photo.jpg" />"#;
-        let pairs = extract_image_urls(html, "https://example.com/posts/article");
+        let pairs = image_refs(html, "https://example.com/posts/article");
         assert_eq!(pairs.len(), 1);
-        assert_eq!(pairs[0].1, "https://example.com/images/photo.jpg");
+        assert_eq!(pairs[0].url, "https://example.com/images/photo.jpg");
     }
 
     #[test]
-    fn extract_image_urls_entity_encoded_src_decoded() {
+    fn image_refs_entity_encoded_src_decoded() {
         let html = r#"<img src="https://cdn.example.com/image?a=1&amp;b=2" />"#;
-        let pairs = extract_image_urls(html, "https://example.com/article");
+        let pairs = image_refs(html, "https://example.com/article");
         assert_eq!(pairs.len(), 1);
         // raw src preserved as-is, but abs URL has decoded ampersand
-        assert_eq!(pairs[0].0, "https://cdn.example.com/image?a=1&amp;b=2");
-        assert_eq!(pairs[0].1, "https://cdn.example.com/image?a=1&b=2");
+        assert_eq!(pairs[0].src, "https://cdn.example.com/image?a=1&amp;b=2");
+        assert_eq!(pairs[0].url, "https://cdn.example.com/image?a=1&b=2");
     }
 
     #[test]
-    fn extract_image_urls_skips_data_uri() {
+    fn image_refs_skips_data_uri() {
         let html = r#"<img src="data:image/png;base64,abc" />"#;
-        let pairs = extract_image_urls(html, "https://example.com/article");
+        let pairs = image_refs(html, "https://example.com/article");
         assert!(pairs.is_empty());
     }
 
     #[test]
-    fn extract_image_urls_skips_non_http_scheme() {
+    fn image_refs_skips_non_http_scheme() {
         let html = r#"<img src="ftp://example.com/img.jpg" />"#;
-        let pairs = extract_image_urls(html, "https://example.com/article");
+        let pairs = image_refs(html, "https://example.com/article");
         assert!(pairs.is_empty());
     }
 
     #[test]
-    fn extract_image_urls_invalid_article_url_returns_empty() {
+    fn image_refs_invalid_article_url_returns_empty() {
         let html = r#"<img src="photo.jpg" />"#;
-        let pairs = extract_image_urls(html, "not-a-url");
+        let pairs = image_refs(html, "not-a-url");
         assert!(pairs.is_empty());
     }
 
@@ -488,28 +466,5 @@ mod tests {
         let result = strip_external_imgs(html);
         assert!(result.contains("<img"));
         assert!(result.contains("images/abc123.jpeg"));
-    }
-
-    #[test]
-    fn sanitize_data_attrs_blanks_json_value() {
-        let html = r#"<img data-attrs="{&quot;src&quot;:&quot;https://cdn.example.com/img.jpg&quot;}" src="photo.jpg" />"#;
-        let result = sanitize_data_attrs(html);
-        assert!(result.contains(r#"data-attrs="""#));
-        assert!(result.contains(r#"src="photo.jpg""#)); // src untouched
-    }
-
-    #[test]
-    fn sanitize_data_attrs_blanks_image_extension() {
-        let html = r#"<img data-src="https://example.com/photo.png" src="fallback.jpg" />"#;
-        let result = sanitize_data_attrs(html);
-        assert!(result.contains(r#"data-src="""#));
-    }
-
-    #[test]
-    fn sanitize_data_attrs_keeps_innocuous_value() {
-        let html = r#"<div data-id="12345" data-count="42">content</div>"#;
-        let result = sanitize_data_attrs(html);
-        assert!(result.contains(r#"data-id="12345""#));
-        assert!(result.contains(r#"data-count="42""#));
     }
 }

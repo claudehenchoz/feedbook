@@ -73,7 +73,7 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("model",    &[]),
     ("profile",  &[]),
     ("sanitize", &[]),
-    ("scraper",  &["feed", "images", "log", "model", "profile", "sanitize", "throttle"]),
+    ("scraper",  &["feed", "log", "model", "profile", "sanitize", "throttle"]),
     ("throttle", &["hostname", "profile"]),
 ];
 
@@ -160,4 +160,14 @@ fn profiling_events_only_via_profile_module() {
         .map(|(path, _)| path)
         .collect();
     assert!(offenders.is_empty(), "use crate::profile::{{cpu_timed, record_*}} in: {offenders:?}");
+}
+
+/// ADR-0005: image cache keys are derived only via `ImageRef::key` / `url_sha1` in images.rs.
+#[test]
+fn image_keys_derived_in_images_module() {
+    let offenders: Vec<String> = sources().into_iter()
+        .filter(|(path, src)| path != "src/images.rs" && production_code(src).contains("url_sha1("))
+        .map(|(path, _)| path)
+        .collect();
+    assert!(offenders.is_empty(), "derive image keys with ImageRef::key() in: {offenders:?}");
 }

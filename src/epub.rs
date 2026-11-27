@@ -169,12 +169,9 @@ fn build_chapter_xhtml(
                 html.to_string()
             } else {
                 // Build src → local filename map for images present in this article
-                let src_to_filename: HashMap<String, String> = images::extract_image_urls(html, &article.url)
+                let src_to_filename: HashMap<String, String> = images::image_refs(html, &article.url)
                     .into_iter()
-                    .filter_map(|(raw_src, abs_url)| {
-                        let sha1 = images::url_sha1(&abs_url);
-                        epub_images.get(&sha1).map(|img| (raw_src, img.filename.clone()))
-                    })
+                    .filter_map(|r| epub_images.get(&r.key()).map(|img| (r.src, img.filename.clone())))
                     .collect();
                 let rewritten = images::rewrite_img_srcs(html, &src_to_filename);
                 // Drop any <img> tags whose src is still an external URL — these
