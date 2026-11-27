@@ -62,7 +62,7 @@ fn crate_deps(src: &str) -> std::collections::BTreeSet<String> {
 const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("cache",    &["error", "model"]),
     ("cli",      &[]),
-    ("config",   &["cli", "error"]),
+    ("config",   &["cli", "error", "hostname"]),
     ("cover",    &["error", "hostname"]),
     ("epub",     &["error", "images", "model"]),
     ("error",    &[]),

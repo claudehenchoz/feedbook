@@ -2,7 +2,7 @@
 //! All SQL lives here; callers never see statements or transactions.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use chrono::Utc;
 use rusqlite::{Connection, params};
 use crate::error::AppError;
@@ -14,16 +14,11 @@ const TTL_SECS: i64 = 90 * 24 * 60 * 60;
 /// Per-feed cap on cached articles (most recently fetched kept).
 const MAX_ARTICLES_PER_FEED: i64 = 500;
 
-pub fn db_path() -> Result<PathBuf, AppError> {
-    let mut path = dirs::data_local_dir()
-        .ok_or_else(|| AppError::Other("Could not find local data directory".to_string()))?;
-    path.push("feedbook");
-    std::fs::create_dir_all(&path)?;
-    path.push("feedbook.sql");
-    Ok(path)
-}
-
+/// Opens (creating if needed) the cache at `path` and applies schema migrations.
 pub fn open_db(path: &Path) -> Result<Connection, AppError> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
     let conn = Connection::open(path)?;
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;

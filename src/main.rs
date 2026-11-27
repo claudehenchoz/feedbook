@@ -20,47 +20,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use clap::Parser;
 use cli::Args;
-use config::{RawDefaults, RawFeed, ResolvedFeedConfig};
+use config::{Concurrency, ResolvedFeedConfig};
 use error::AppError;
 use futures::StreamExt;
 use log::LogSink;
 use tokio::sync::{Mutex, Semaphore};
-
-#[derive(Clone, Copy)]
-struct Concurrency {
-    feeds:    usize,
-    articles: usize,
-    images:   usize,
-}
-
-fn auto_concurrency() -> Concurrency {
-    let mut sys = sysinfo::System::new();
-    sys.refresh_memory();
-    let avail_mb = sys.available_memory() / 1024 / 1024;
-    let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
-
-    if avail_mb < 300 {
-        Concurrency { feeds: 2, articles: 2, images: 2 }
-    } else if avail_mb < 800 {
-        Concurrency { feeds: 3, articles: 3, images: 4 }
-    } else if cores >= 4 {
-        Concurrency { feeds: 5, articles: 5, images: 8 }
-    } else {
-        Concurrency { feeds: 3, articles: 4, images: 6 }
-    }
-}
-
-fn resolve_db_path(cfg: &ResolvedFeedConfig) -> Result<PathBuf, AppError> {
-    match &cfg.dbpath {
-        None => cache::db_path(),
-        Some(p) => {
-            let p = PathBuf::from(p);
-            Ok(if p.is_dir() { p.join("feedbook.sql") } else { p })
-        }
-    }
-}
 
 fn compute_fingerprint(
     feed_title: &str,
@@ -92,12 +56,12 @@ enum FeedOutcome {
 
 async fn run_feed(
     cfg: &ResolvedFeedConfig,
+    db_path: &Path,
     client: &wreq::Client,
     log_file: Option<log::LogFile>,
     concurrency: Concurrency,
 ) -> Result<FeedOutcome, AppError> {
-    let db_path = resolve_db_path(cfg)?;
-    let mut conn = cache::open_db(&db_path)?;
+    let mut conn = cache::open_db(db_path)?;
     let run_log = LogSink::new(hostname::log_prefix(&cfg.url)).with_file_opt(log_file.clone());
 
     cache::prune_feed(&conn, &cfg.url)?;
@@ -164,7 +128,7 @@ async fn run_feed(
     // ── Cover template cache check ────────────────────────────────────────────
 
     // Use cfg.name as the cover title if provided, otherwise derive from URL
-    let domain_title = cfg.name.clone().unwrap_or_else(|| hostname::domain_title(&cfg.url));
+    let domain_title = cfg.display_name();
 
     // Key covers by feed URL + name only (no date) so the expensive template is
     // reused across runs; only the date/time overlay is re-applied each time.
@@ -496,14 +460,9 @@ async fn main() -> Result<(), AppError> {
         None
     };
 
-    let config_result = config::load_config(args.config.as_deref())?;
+    let plan = config::plan_run(&args)?;
 
-    let log_enabled = args.log.unwrap_or(false)
-        || config_result.as_ref()
-            .and_then(|(rc, _)| rc.defaults.as_ref()?.log)
-            .unwrap_or(false);
-
-    let log_file: Option<log::LogFile> = if log_enabled {
+    let log_file: Option<log::LogFile> = if plan.log_to_file {
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
@@ -520,67 +479,28 @@ async fn main() -> Result<(), AppError> {
         None
     };
 
-    let (feeds_to_run, db_path): (Vec<ResolvedFeedConfig>, PathBuf) = match &config_result {
-        None => {
-            let url = args.url.clone().ok_or(AppError::NoUrl)?;
-            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            let cfg = config::merge(&args, &RawDefaults::default(), &RawFeed::ad_hoc(url), &cwd);
-            let db = resolve_db_path(&cfg)?;
-            (vec![cfg], db)
-        }
-        Some((raw_config, config_path)) => {
-            let config_dir = config_path.parent().unwrap_or(Path::new("."));
-            let defaults = raw_config.defaults.as_ref().cloned().unwrap_or_default();
-
-            let feeds: Vec<ResolvedFeedConfig> = if let Some(url) = &args.url {
-                let feed = raw_config.feeds.iter().find(|f| &f.url == url);
-                let f = feed.cloned().unwrap_or_else(|| RawFeed::ad_hoc(url.clone()));
-                vec![config::merge(&args, &defaults, &f, config_dir)]
-            } else {
-                raw_config.feeds.iter()
-                    .filter(|f| f.enabled.unwrap_or(true))
-                    .map(|f| config::merge(&args, &defaults, f, config_dir))
-                    .collect()
-            };
-
-            if feeds.is_empty() {
-                println!("No feeds to process.");
-                return Ok(());
-            }
-
-            let db = resolve_db_path(&feeds[0])?;
-            (feeds, db)
-        }
-    };
-
-    let mut concurrency = auto_concurrency();
-    if let Some((ref raw_config, _)) = config_result {
-        if let Some(ref rc) = raw_config.concurrency {
-            if let Some(f) = rc.feeds    { concurrency.feeds    = f; }
-            if let Some(a) = rc.articles { concurrency.articles = a; }
-            if let Some(i) = rc.images   { concurrency.images   = i; }
-        }
+    if plan.feeds.is_empty() {
+        println!("No feeds to process.");
+        return Ok(());
     }
 
+    let concurrency = plan.concurrency;
     let client = wreq::Client::builder()
         .emulation(wreq_util::Emulation::Firefox139)
         .timeout(Duration::from_secs(10))
         .connect_timeout(Duration::from_secs(5))
         .build()?;
 
-    cache::prune_expired(&cache::open_db(&db_path)?)?;
+    cache::prune_expired(&cache::open_db(&plan.db_path)?)?;
 
-    let any_report_times = args.report_times.unwrap_or(false)
-        || feeds_to_run.iter().any(|f| f.report_times);
-
-    let outcomes: Vec<(String, Result<FeedOutcome, ()>)> = futures::stream::iter(feeds_to_run)
+    let db_path = plan.db_path.as_path();
+    let outcomes: Vec<(String, Result<FeedOutcome, ()>)> = futures::stream::iter(plan.feeds)
         .map(|cfg| {
             let client = client.clone();
             let log_file = log_file.clone();
             async move {
-                let name = cfg.name.clone()
-                    .unwrap_or_else(|| hostname::domain_title(&cfg.url));
-                let outcome = match run_feed(&cfg, &client, log_file, concurrency).await {
+                let name = cfg.display_name();
+                let outcome = match run_feed(&cfg, db_path, &client, log_file, concurrency).await {
                     Ok(o) => Ok(o),
                     Err(e) => {
                         eprintln!("{}: Error: {e}", hostname::log_prefix(&cfg.url));
@@ -596,7 +516,7 @@ async fn main() -> Result<(), AppError> {
 
     print_run_report(&outcomes);
 
-    if any_report_times || args.trace.is_some() {
+    if plan.report_times || args.trace.is_some() {
         profile_handle.print_summary();
     }
 
@@ -615,7 +535,6 @@ mod tests {
             force: false,
             no_images: false,
             max_image_width: 460,
-            dbpath: None,
             kobo: true,
             outfolder: None,
             content_selectors: None,
