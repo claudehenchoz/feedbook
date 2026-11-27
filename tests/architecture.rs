@@ -171,3 +171,18 @@ fn image_keys_derived_in_images_module() {
         .collect();
     assert!(offenders.is_empty(), "derive image keys with ImageRef::key() in: {offenders:?}");
 }
+
+/// ADR-0006: all SQL and transactions live in cache.rs.
+#[test]
+fn sqlite_only_in_cache_module() {
+    let allowed = ["src/cache.rs", "src/error.rs"];
+    let offenders: Vec<String> = sources().into_iter()
+        .filter(|(path, src)| {
+            let code = production_code(src);
+            !allowed.contains(&path.as_str())
+                && (code.contains("rusqlite") || code.contains(".transaction()") || code.contains(".execute("))
+        })
+        .map(|(path, _)| path)
+        .collect();
+    assert!(offenders.is_empty(), "SQL outside cache.rs in: {offenders:?}");
+}

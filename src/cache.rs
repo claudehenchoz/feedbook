@@ -1,9 +1,18 @@
+//! SQLite cache: schema, migrations, pruning and typed reads/writes.
+//! All SQL lives here; callers never see statements or transactions.
+
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use chrono::Utc;
 use rusqlite::{Connection, params};
 use crate::error::AppError;
 use crate::model::{Article, ProcessedImage};
+
+/// Articles, images and cover templates older than this are pruned.
+const TTL_SECS: i64 = 90 * 24 * 60 * 60;
+
+/// Per-feed cap on cached articles (most recently fetched kept).
+const MAX_ARTICLES_PER_FEED: i64 = 500;
 
 pub fn db_path() -> Result<PathBuf, AppError> {
     let mut path = dirs::data_local_dir()
@@ -14,7 +23,7 @@ pub fn db_path() -> Result<PathBuf, AppError> {
     Ok(path)
 }
 
-pub fn open_db(path: &PathBuf) -> Result<Connection, AppError> {
+pub fn open_db(path: &Path) -> Result<Connection, AppError> {
     let conn = Connection::open(path)?;
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
@@ -64,18 +73,31 @@ pub fn open_db(path: &PathBuf) -> Result<Connection, AppError> {
     let _ = conn.execute_batch("ALTER TABLE covers ADD COLUMN width  INTEGER NOT NULL DEFAULT 0");
     let _ = conn.execute_batch("ALTER TABLE covers ADD COLUMN height INTEGER NOT NULL DEFAULT 0");
     let _ = conn.execute_batch("ALTER TABLE feed_headers ADD COLUMN feed_link TEXT");
-    // Drop old-size cover templates after dimension changes (1264×1680 → 632×840)
-    let _ = conn.execute_batch("DELETE FROM covers WHERE width != 632 OR height != 840");
+    // Cover templates with stale dimensions are rejected by `cover::CoverTemplate::from_raw`
+    // and overwritten on the next build.
     Ok(conn)
 }
 
+/// A cover template row as stored (raw RGBA bytes). Validation is the
+/// cover module's job.
 pub struct CachedTemplate {
     pub width:  u32,
     pub height: u32,
     pub data:   Vec<u8>,
 }
 
-pub fn prune(conn: &Connection, feed_url: &str) -> Result<(), AppError> {
+/// Deletes everything past its TTL (articles, images, cover templates) across
+/// all feeds. Run once per process, before any feed is processed.
+pub fn prune_expired(conn: &Connection) -> Result<(), AppError> {
+    let cutoff = Utc::now().timestamp() - TTL_SECS;
+    conn.execute("DELETE FROM articles WHERE fetched_at < ?1", params![cutoff])?;
+    conn.execute("DELETE FROM images   WHERE fetched_at < ?1", params![cutoff])?;
+    conn.execute("DELETE FROM covers   WHERE created_at < ?1", params![cutoff])?;
+    Ok(())
+}
+
+/// Enforces the per-feed article cap, keeping the most recently fetched.
+pub fn prune_feed(conn: &Connection, feed_url: &str) -> Result<(), AppError> {
     conn.execute(
         "DELETE FROM articles
          WHERE feed_url = ?1
@@ -83,17 +105,9 @@ pub fn prune(conn: &Connection, feed_url: &str) -> Result<(), AppError> {
                SELECT id FROM articles
                WHERE feed_url = ?1
                ORDER BY fetched_at DESC
-               LIMIT 500
+               LIMIT ?2
            )",
-        params![feed_url],
-    )?;
-    conn.execute(
-        "DELETE FROM articles WHERE fetched_at < (strftime('%s', 'now') - 7776000)",
-        [],
-    )?;
-    conn.execute(
-        "DELETE FROM covers WHERE created_at < (strftime('%s', 'now') - 7776000)",
-        [],
+        params![feed_url, MAX_ARTICLES_PER_FEED],
     )?;
     Ok(())
 }
@@ -107,7 +121,24 @@ pub fn get_cached_urls(conn: &Connection, feed_url: &str) -> Result<HashSet<Stri
     Ok(urls)
 }
 
-pub fn insert_article(
+/// Stores freshly scraped articles and their images in one transaction.
+pub fn store_scraped(
+    conn: &mut Connection,
+    feed_url: &str,
+    scraped: &[(Article, Vec<ProcessedImage>)],
+) -> Result<(), AppError> {
+    let tx = conn.transaction()?;
+    for (article, images) in scraped {
+        for img in images {
+            insert_image(&tx, img)?;
+        }
+        insert_article(&tx, feed_url, article)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn insert_article(
     conn: &Connection,
     feed_url: &str,
     article: &Article,
@@ -135,22 +166,15 @@ pub fn load_articles(
     feed_url: &str,
     limit: Option<usize>,
 ) -> Result<Vec<Article>, AppError> {
-    let sql = match limit {
-        Some(n) => format!(
-            "SELECT article_url, title, author, date_iso, html \
-             FROM articles WHERE feed_url = ?1 \
-             ORDER BY COALESCE(date_iso, '') DESC LIMIT {}",
-            n
-        ),
-        None => "SELECT article_url, title, author, date_iso, html \
-                 FROM articles WHERE feed_url = ?1 \
-                 ORDER BY COALESCE(date_iso, '') DESC"
-            .to_string(),
-    };
-
-    let mut stmt = conn.prepare(&sql)?;
+    // SQLite treats a negative LIMIT as "no limit".
+    let limit = limit.map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX));
+    let mut stmt = conn.prepare(
+        "SELECT article_url, title, author, date_iso, html
+         FROM articles WHERE feed_url = ?1
+         ORDER BY COALESCE(date_iso, '') DESC LIMIT ?2",
+    )?;
     let articles = stmt
-        .query_map(params![feed_url], |row| {
+        .query_map(params![feed_url, limit], |row| {
             let url: String = row.get(0)?;
             let title: Option<String> = row.get(1)?;
             let author: Option<String> = row.get(2)?;
@@ -168,14 +192,6 @@ pub fn load_articles(
     Ok(articles)
 }
 
-pub fn prune_images(conn: &Connection) -> Result<(), AppError> {
-    conn.execute(
-        "DELETE FROM images WHERE fetched_at < (strftime('%s', 'now') - 7776000)",
-        [],
-    )?;
-    Ok(())
-}
-
 pub fn get_cached_image_sha1s(conn: &Connection) -> Result<HashSet<String>, AppError> {
     let mut stmt = conn.prepare("SELECT url_sha1 FROM images")?;
     let sha1s = stmt
@@ -184,7 +200,7 @@ pub fn get_cached_image_sha1s(conn: &Connection) -> Result<HashSet<String>, AppE
     Ok(sha1s)
 }
 
-pub fn insert_image(conn: &Connection, img: &ProcessedImage) -> Result<(), AppError> {
+fn insert_image(conn: &Connection, img: &ProcessedImage) -> Result<(), AppError> {
     let fetched_at = Utc::now().timestamp();
     conn.execute(
         "INSERT OR IGNORE INTO images (url_sha1, orig_url, filename, data, fetched_at)
@@ -299,7 +315,15 @@ mod tests {
     use super::*;
 
     fn mem_db() -> Connection {
-        open_db(&PathBuf::from(":memory:")).unwrap()
+        open_db(Path::new(":memory:")).unwrap()
+    }
+
+    fn insert_article(conn: &Connection, feed_url: &str, article: &Article) -> Result<(), AppError> {
+        super::insert_article(conn, feed_url, article)
+    }
+
+    fn insert_image(conn: &Connection, img: &ProcessedImage) -> Result<(), AppError> {
+        super::insert_image(conn, img)
     }
 
     fn make_article(url: &str) -> Article {
@@ -422,7 +446,7 @@ mod tests {
         for i in 0..505usize {
             insert_article(&conn, feed, &make_article(&format!("https://example.com/{}", i))).unwrap();
         }
-        prune(&conn, feed).unwrap();
+        prune_feed(&conn, feed).unwrap();
         let articles = load_articles(&conn, feed, None).unwrap();
         assert_eq!(articles.len(), 500);
     }
@@ -435,7 +459,7 @@ mod tests {
         insert_article(&conn, feed, &make_article(url)).unwrap();
         // Backdate the article so it appears >90 days old
         conn.execute("UPDATE articles SET fetched_at = 0 WHERE article_url = ?1", params![url]).unwrap();
-        prune(&conn, feed).unwrap();
+        prune_expired(&conn).unwrap();
         let urls = get_cached_urls(&conn, feed).unwrap();
         assert!(!urls.contains(url));
     }
@@ -445,7 +469,7 @@ mod tests {
         let conn = mem_db();
         store_cover(&conn, "old-cover", 1, 1, b"\0\0\0\0").unwrap();
         conn.execute("UPDATE covers SET created_at = 0 WHERE cache_key = 'old-cover'", []).unwrap();
-        prune(&conn, "https://example.com/feed").unwrap();
+        prune_expired(&conn).unwrap();
         let result = get_cached_cover(&conn, "old-cover").unwrap();
         assert!(result.is_none());
     }
@@ -479,7 +503,7 @@ mod tests {
         let img = make_image("old123", "https://example.com/old.jpg");
         insert_image(&conn, &img).unwrap();
         conn.execute("UPDATE images SET fetched_at = 0 WHERE url_sha1 = 'old123'", []).unwrap();
-        prune_images(&conn).unwrap();
+        prune_expired(&conn).unwrap();
         let sha1s = get_cached_image_sha1s(&conn).unwrap();
         assert!(!sha1s.contains("old123"));
     }
@@ -597,5 +621,67 @@ mod tests {
         let result = get_feed_headers(&conn, "https://example.com/feed").unwrap().unwrap();
         assert!(result.etag.is_none());
         assert!(result.last_modified.is_none());
+    }
+
+    #[test]
+    fn prune_expired_keeps_fresh_rows() {
+        let conn = mem_db();
+        let feed = "https://example.com/feed";
+        insert_article(&conn, feed, &make_article("https://example.com/fresh")).unwrap();
+        insert_image(&conn, &make_image("fresh1", "https://example.com/f.jpg")).unwrap();
+        store_cover(&conn, "fresh-cover", 1, 1, b"\0\0\0\0").unwrap();
+        prune_expired(&conn).unwrap();
+        assert_eq!(get_cached_urls(&conn, feed).unwrap().len(), 1);
+        assert!(get_cached_image_sha1s(&conn).unwrap().contains("fresh1"));
+        assert!(get_cached_cover(&conn, "fresh-cover").unwrap().is_some());
+    }
+
+    #[test]
+    fn prune_feed_only_touches_that_feed() {
+        let conn = mem_db();
+        for i in 0..505usize {
+            insert_article(&conn, "https://a.example/", &make_article(&format!("https://a.example/{i}"))).unwrap();
+        }
+        insert_article(&conn, "https://b.example/", &make_article("https://b.example/1")).unwrap();
+        prune_feed(&conn, "https://a.example/").unwrap();
+        assert_eq!(load_articles(&conn, "https://a.example/", None).unwrap().len(), 500);
+        assert_eq!(load_articles(&conn, "https://b.example/", None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn store_scraped_writes_articles_and_images() {
+        let mut conn = mem_db();
+        let feed = "https://example.com/feed";
+        let scraped = vec![(
+            make_article("https://example.com/a1"),
+            vec![make_image("img1", "https://example.com/1.jpg")],
+        )];
+        store_scraped(&mut conn, feed, &scraped).unwrap();
+        assert!(get_cached_urls(&conn, feed).unwrap().contains("https://example.com/a1"));
+        assert_eq!(load_images(&conn, &["img1".to_string()]).unwrap().len(), 1);
+    }
+
+    /// Data compatibility: a cache created by an old release (covers without
+    /// width/height, feed_headers without feed_link) opens and works.
+    #[test]
+    fn open_db_migrates_legacy_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.sql");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE covers (cache_key TEXT PRIMARY KEY, data BLOB NOT NULL, created_at INTEGER NOT NULL);
+                 CREATE TABLE feed_headers (feed_url TEXT PRIMARY KEY, etag TEXT, last_modified TEXT,
+                                            feed_title TEXT, feed_date TEXT);
+                 INSERT INTO feed_headers (feed_url, etag) VALUES ('https://example.com/feed', '\"e1\"');",
+            ).unwrap();
+        }
+        let conn = open_db(&path).unwrap();
+        let headers = get_feed_headers(&conn, "https://example.com/feed").unwrap().unwrap();
+        assert_eq!(headers.etag.as_deref(), Some("\"e1\""));
+        assert!(headers.feed_link.is_none());
+        store_cover(&conn, "k", 2, 3, b"rgba").unwrap();
+        let cover = get_cached_cover(&conn, "k").unwrap().unwrap();
+        assert_eq!((cover.width, cover.height), (2, 3));
     }
 }
