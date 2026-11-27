@@ -3,8 +3,7 @@ use std::path::PathBuf;
 use chrono::Utc;
 use rusqlite::{Connection, params};
 use crate::error::AppError;
-use crate::images::ProcessedImage;
-use crate::scraper::ScrapedArticle;
+use crate::model::{Article, ProcessedImage};
 
 pub fn db_path() -> Result<PathBuf, AppError> {
     let mut path = dirs::data_local_dir()
@@ -111,7 +110,7 @@ pub fn get_cached_urls(conn: &Connection, feed_url: &str) -> Result<HashSet<Stri
 pub fn insert_article(
     conn: &Connection,
     feed_url: &str,
-    article: &ScrapedArticle,
+    article: &Article,
 ) -> Result<(), AppError> {
     let fetched_at = Utc::now().timestamp();
     conn.execute(
@@ -135,7 +134,7 @@ pub fn load_articles(
     conn: &Connection,
     feed_url: &str,
     limit: Option<usize>,
-) -> Result<Vec<ScrapedArticle>, AppError> {
+) -> Result<Vec<Article>, AppError> {
     let sql = match limit {
         Some(n) => format!(
             "SELECT article_url, title, author, date_iso, html \
@@ -162,7 +161,7 @@ pub fn load_articles(
                     .ok()
                     .map(|dt| dt.with_timezone(&chrono::Utc))
             });
-            Ok(ScrapedArticle { url, title, author, date, html })
+            Ok(Article { url, title, author, date, html })
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
@@ -303,8 +302,8 @@ mod tests {
         open_db(&PathBuf::from(":memory:")).unwrap()
     }
 
-    fn make_article(url: &str) -> ScrapedArticle {
-        ScrapedArticle {
+    fn make_article(url: &str) -> Article {
+        Article {
             url: url.to_string(),
             title: Some(format!("Title for {}", url)),
             author: Some("Author".to_string()),

@@ -3,8 +3,8 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use rbook::epub::{Epub, EpubChapter};
 use crate::error::AppError;
-use crate::images::{self, ProcessedImage};
-use crate::scraper::ScrapedArticle;
+use crate::images;
+use crate::model::{Article, ProcessedImage};
 
 const STYLESHEET: &str = r#"body {
     font-family: Georgia, 'Times New Roman', serif;
@@ -150,7 +150,7 @@ fn escape_html(s: &str) -> String {
 }
 
 fn build_chapter_xhtml(
-    article: &ScrapedArticle,
+    article: &Article,
     epub_images: &HashMap<String, ProcessedImage>,
     chapter_num: usize,
     kobo: bool,
@@ -220,7 +220,7 @@ fn build_chapter_xhtml(
 
 pub fn build_epub(
     feed_title:  &str,
-    articles:    &[ScrapedArticle],
+    articles:    &[Article],
     epub_images: &HashMap<String, ProcessedImage>,
     cover_png:   Option<Vec<u8>>,
     output_path: &PathBuf,
@@ -282,8 +282,8 @@ pub fn build_epub(
 mod tests {
     use super::*;
 
-    fn make_article(url: &str, title: &str) -> ScrapedArticle {
-        ScrapedArticle {
+    fn make_article(url: &str, title: &str) -> Article {
+        Article {
             url: url.to_string(),
             title: Some(title.to_string()),
             author: Some("Test Author".to_string()),

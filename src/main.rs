@@ -8,6 +8,7 @@ mod feed;
 mod hostname;
 mod images;
 mod log;
+mod model;
 mod profile;
 mod sanitize;
 mod scraper;
@@ -63,7 +64,7 @@ fn resolve_db_path(cfg: &ResolvedFeedConfig) -> Result<PathBuf, AppError> {
 
 fn compute_fingerprint(
     feed_title: &str,
-    articles: &[scraper::ScrapedArticle],
+    articles: &[model::Article],
     cfg: &ResolvedFeedConfig,
 ) -> String {
     use sha1::{Digest, Sha1};
@@ -184,7 +185,7 @@ async fn run_feed(
     let remove_selectors: Option<Arc<Vec<String>>> =
         cfg.remove_selectors.as_ref().map(|v| Arc::new(v.clone()));
 
-    let pipeline_result: Vec<(scraper::ScrapedArticle, Vec<images::ProcessedImage>)> = {
+    let pipeline_result: Vec<(model::Article, Vec<model::ProcessedImage>)> = {
         use tracing::Instrument as _;
         let run_log           = run_log.clone();
         let client            = client.clone();
@@ -195,7 +196,7 @@ async fn run_feed(
         let content_selectors = content_selectors.clone();
         let remove_selectors  = remove_selectors.clone();
         async move {
-            let results: Vec<(scraper::ScrapedArticle, Vec<images::ProcessedImage>)> =
+            let results: Vec<(model::Article, Vec<model::ProcessedImage>)> =
                 futures::stream::iter(to_fetch)
                     .map({
                         let run_log           = run_log.clone();
@@ -338,7 +339,7 @@ async fn run_feed(
 
     // ── Collect images referenced by the EPUB articles ────────────────────────
 
-    let epub_images: HashMap<String, images::ProcessedImage> = if cfg.no_images {
+    let epub_images: HashMap<String, model::ProcessedImage> = if cfg.no_images {
         HashMap::new()
     } else {
         let sha1s: Vec<String> = {
@@ -630,8 +631,8 @@ mod tests {
         }
     }
 
-    fn make_article(url: &str) -> scraper::ScrapedArticle {
-        scraper::ScrapedArticle {
+    fn make_article(url: &str) -> model::Article {
+        model::Article {
             url: url.to_string(),
             title: None,
             author: None,

@@ -5,17 +5,9 @@ use dom_query::Document;
 use dom_smoothie::Readability;
 use crate::feed::FeedItem;
 use crate::log::LogSink;
+use crate::model::Article;
 use crate::sanitize::sanitize_html;
 use crate::throttle::HostTimes;
-
-#[derive(Clone)]
-pub struct ScrapedArticle {
-    pub url: String,
-    pub title: Option<String>,
-    pub author: Option<String>,
-    pub date: Option<DateTime<Utc>>,
-    pub html: Option<String>,
-}
 
 fn parse_date(s: &str) -> Option<DateTime<Utc>> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
@@ -35,7 +27,7 @@ pub async fn scrape_article(
     log: LogSink,
     content_selectors: Option<Arc<Vec<String>>>,
     remove_selectors: Option<Arc<Vec<String>>>,
-) -> Option<ScrapedArticle> {
+) -> Option<Article> {
     let html_opt = {
         let _http_span = tracing::info_span!("http_fetch").entered();
         match crate::throttle::throttled_get(client, &item.url, times).await {
@@ -75,7 +67,7 @@ pub async fn scrape_article(
         .unwrap_or_default();
 
         if !custom_html.is_empty() {
-            return Some(ScrapedArticle {
+            return Some(Article {
                 url:    item.url,
                 title:  item.title,
                 author: item.author,
@@ -109,7 +101,7 @@ pub async fn scrape_article(
     // Readability failure: still return Some so the URL is cached and not
     // re-fetched on every run. The EPUB chapter will have an empty body.
     Some(match parse_result {
-        Some((title, byline, published_time, content)) => ScrapedArticle {
+        Some((title, byline, published_time, content)) => Article {
             url: item.url,
             title: Some(title).filter(|t| !t.is_empty()).or(item.title),
             author: byline.or(item.author),
@@ -123,7 +115,7 @@ pub async fn scrape_article(
             log.println(&format!(
                 "Readability failed ({}), caching with no content", item.url
             ));
-            ScrapedArticle {
+            Article {
                 url: item.url,
                 title: item.title,
                 author: item.author,

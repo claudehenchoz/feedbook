@@ -21,13 +21,81 @@ fn sources() -> Vec<(String, String)> {
             } else if path.extension().is_some_and(|e| e == "rs") {
                 let rel = path.strip_prefix(manifest_dir()).unwrap()
                     .to_string_lossy().replace('\\', "/");
-                out.push((rel, fs::read_to_string(&path).unwrap()));
+                out.push((rel, fs::read_to_string(&path).unwrap().replace("\r\n", "\n")));
             }
         }
     }
     let mut out = Vec::new();
     walk(&manifest_dir().join("src"), &mut out);
     out
+}
+
+/// Production code of a source file: the trailing `#[cfg(test)] mod tests`
+/// block and `//` comment lines are removed.
+fn production_code(src: &str) -> String {
+    let code = match src.find("#[cfg(test)]\nmod tests") {
+        Some(i) => &src[..i],
+        None => src,
+    };
+    code.lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Modules referenced as `crate::<module>` from production code.
+fn crate_deps(src: &str) -> std::collections::BTreeSet<String> {
+    let code = production_code(src);
+    code.match_indices("crate::")
+        .map(|(i, _)| {
+            code[i + "crate::".len()..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect::<String>()
+        })
+        .collect()
+}
+
+/// ADR-0004: the module dependency graph. Every `crate::` edge in production
+/// code must be listed here; `main.rs` (the composition root) is exempt.
+/// Storage (cache) and output (epub) depend on `model`, never on producers.
+const ALLOWED_DEPS: &[(&str, &[&str])] = &[
+    ("cache",    &["error", "model"]),
+    ("cli",      &[]),
+    ("config",   &["cli", "error"]),
+    ("cover",    &["error", "hostname"]),
+    ("epub",     &["error", "images", "model"]),
+    ("error",    &[]),
+    ("feed",     &["error", "profile"]),
+    ("hostname", &[]),
+    ("images",   &["log", "model", "profile", "throttle"]),
+    ("log",      &[]),
+    ("model",    &[]),
+    ("profile",  &[]),
+    ("sanitize", &[]),
+    ("scraper",  &["feed", "images", "log", "model", "profile", "sanitize", "throttle"]),
+    ("throttle", &["hostname", "profile"]),
+];
+
+#[test]
+fn module_dependencies_match_declared_graph() {
+    let mut problems = Vec::new();
+    for (path, src) in sources() {
+        let module = Path::new(&path).file_stem().unwrap().to_string_lossy().to_string();
+        if module == "main" {
+            continue;
+        }
+        let Some((_, allowed)) = ALLOWED_DEPS.iter().find(|(m, _)| *m == module) else {
+            problems.push(format!("{module}: not declared in ALLOWED_DEPS"));
+            continue;
+        };
+        for dep in crate_deps(&src) {
+            if !allowed.contains(&dep.as_str()) {
+                problems.push(format!("{module} -> {dep} is not an allowed edge"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "dependency rule violations:\n{}", problems.join("\n"));
 }
 
 /// ADR-0001: every declared dependency is used somewhere in `src/`.
