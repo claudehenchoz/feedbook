@@ -6,7 +6,8 @@ Status: accepted (2026-11-28)
 `main.rs::run_feed` was ~350 lines mixing conditional fetch, scraping, image
 download, DB writes, fingerprinting, cover caching and EPUB writing. The concurrent
 stage cloned eight handles at three nesting levels so each future owned its state.
-A favicon task was `tokio::spawn`ed and immediately awaited (no actual overlap).
+A favicon task was `tokio::spawn`ed and immediately awaited: no overlap, but it does
+isolate panics from third-party HTML parsing, so it is kept (with a comment).
 Synchronous span guards were held across `.await`, which misattributes time when a
 task migrates between worker threads.
 

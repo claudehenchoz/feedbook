@@ -1,22 +1,27 @@
 # Task pool
 
-Status: `todo` · `doing` · `done` · `pending-decision` (needs product/owner input; not done autonomously)
+Status: `done` · `pending-decision` (needs owner input; deliberately not done autonomously)
 
-| id | area | item | value | status |
+| id | area | item | status | commit |
 |---|---|---|---|---|
-| T01 | tooling | CI workflow on push/PR: `cargo test` + `cargo clippy -D warnings` (+ anti-regression checks) | high | todo |
-| T02 | build | Remove unused deps `imagequant`, `oxipng`, `bytemuck`; unused `chrono/serde` feature | high | todo |
-| T03 | structure | Test modules mid-file + doc comments attached to wrong items (cover, scraper, images, epub, config) → clippy `items_after_test_module` | med | todo |
-| T04 | shared utils | One host/domain helper module: `feed_log_prefix` (main), `extract_domain_title` (util), `reduce_to_apex` (cover) | med | todo |
-| T05 | observability | Typed profiling events (single source for `kind` strings, cpu-timing helper ×6) | med | todo |
-| T06 | observability | Errors/warnings routed through LogSink (mirrored to log file) instead of raw `eprintln!` | med | todo |
-| T07 | config | Run-level resolution (feed selection, db path, concurrency, log, report_times) moves from main to config; `dbpath` leaves per-feed config | high | todo |
-| T08 | domain | Plain data types (`Article`, `CachedImage`) in a model module so cache/epub stop depending on scraper/images | med | todo |
-| T09 | data access | Cache: constants for TTL/cap; one startup `prune_expired`; cover dims check owned by cover, not cache | med | todo |
-| T10 | orchestration | Split `run_feed` (350 lines) into steps; pipeline context struct removes clone ladders | high | todo |
-| T11 | http | One `Http` handle (client + host throttle); fix throttle check-then-set race | med | todo |
-| T12 | images | Image refs keyed in one place (`extract_image_refs` → raw/abs/key); `sanitize_data_attrs` moves to sanitize | med | todo |
-| T13 | docs | CLAUDE.md is stale (reqwest/epub-builder/ZipLibrary); update architecture docs | med | todo |
-| P01 | style | Adopt rustfmt? Codebase is hand-aligned; reformatting everything is a style decision for the owner | — | pending-decision |
-| P02 | behavior | `extract_domain_title("bbc.co.uk")` → "co" (naive 2nd label) while `reduce_to_apex` knows multi-part TLDs. Fixing changes cover title + report names for such feeds | — | pending-decision |
-| P03 | config | Feed option fields are declared 4× (Args, RawDefaults, RawFeed, ResolvedFeedConfig). serde `flatten` is incompatible with `deny_unknown_fields`; a macro or `serde_ignored` would unify them — trade-off for owner | — | pending-decision |
+| T01 | tooling | CI on push/PR (clippy `-D warnings` + tests), reused by release; architecture rules test | done | 3da2e38 |
+| T02 | build | Remove unused deps `imagequant`, `oxipng`, `bytemuck`, chrono `serde` feature | done | 0ad7979 |
+| T03 | structure | Test modules last; misattached doc comments fixed (clippy `items_after_test_module`) | done | 5811791 |
+| T04 | shared utils | `hostname.rs` replaces 3 host helpers + util.rs | done | acad5fc |
+| T05 | observability | Typed profiling event API; layer uses `ctx.current_span()` | done | 2d873fd |
+| T06 | observability | Errors / summary through `LogSink` (mirrored to log file) | done | af08452 |
+| T07 | config | `config::plan_run` → `RunPlan`; `dbpath` leaves per-feed config | done | 8a9e11b |
+| T08 | domain | `model.rs` (`Article`, `ProcessedImage`); declared dependency graph | done | 4461ba8 |
+| T09 | data access | Cache retention constants, `prune_expired`/`prune_feed`, `store_scraped`, cover validation in cover.rs, legacy-schema test | done | 86f12d8 |
+| T10 | orchestration | `run.rs` steps + `pipeline.rs` stage; main.rs 717 → ~130 lines; fingerprint golden test | done | 6ba59c2 |
+| T11 | http | `Http` handle (client config + throttle); throttle race fixed | done | 3acdf7a |
+| T12 | images | `ImageRef` + single key derivation; `sanitize_data_attrs` → sanitize.rs | done | 9632420 |
+| T13 | docs | CLAUDE.md rewritten; stale `[TIMING]` wording | done | 3d0c8f7 |
+| T14 | output | Deterministic EPUB manifest order (found by e2e diff) | done | d41c51f |
+| T15 | data access | Date storage encoding private to cache.rs | done | fcf44d0 |
+| T16 | resilience | Favicon fetch keeps panic isolation (found in review) | done | 757d6a3 |
+| P01 | style | Adopt rustfmt? Codebase is hand-aligned; reformatting everything is an owner decision | pending-decision | — |
+| P02 | behavior | `domain_title` uses the naive 2nd-to-last label: `bbc.co.uk` → "co", `127.0.0.1` → "0". Using `apex()` would fix it but changes cover titles and report names (and, via the cover cache key? no — key uses url+name, so only titles) for such feeds | pending-decision | — |
+| P03 | config | Feed option fields are declared 4× (Args, RawDefaults, RawFeed, ResolvedFeedConfig). serde `flatten` is incompatible with `deny_unknown_fields`; unifying needs a declarative macro or the `serde_ignored` crate — readability/dependency trade-off | pending-decision | — |
+| P04 | http | Throttle is per feed; two feeds on one host can still hit it concurrently. A run-wide throttle is more polite but slows such runs | pending-decision | — |
+| P05 | behavior | A template render failure skips the whole feed (`Skipped`) rather than building without a cover. Only reachable on embedded-font load failure; kept as-is | pending-decision | — |
