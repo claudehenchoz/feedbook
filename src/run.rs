@@ -125,7 +125,7 @@ async fn fetch_feed_state(conn: &Db, client: &wreq::Client, cfg: &ResolvedFeedCo
                 etag:          fetched.etag.or_else(|| cached_etag.map(str::to_owned)),
                 last_modified: fetched.last_modified.or_else(|| cached_lm.map(str::to_owned)),
                 feed_title:    Some(data.title.clone()),
-                feed_date:     data.date.map(|d| d.to_rfc3339()),
+                feed_date:     data.date,
                 feed_link:     data.link.clone(),
             })?;
             FeedState {
@@ -140,10 +140,7 @@ async fn fetch_feed_state(conn: &Db, client: &wreq::Client, cfg: &ResolvedFeedCo
             title: cfg.name.clone()
                 .or_else(|| cached.as_ref().and_then(|h| h.feed_title.clone()))
                 .unwrap_or_else(|| feed::DEFAULT_TITLE.to_string()),
-            date: cached.as_ref()
-                .and_then(|h| h.feed_date.as_deref())
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.with_timezone(&Utc)),
+            date: cached.as_ref().and_then(|h| h.feed_date),
             link: cached.as_ref().and_then(|h| h.feed_link.clone()),
             items: vec![],
             not_modified: true,
