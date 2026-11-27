@@ -4,10 +4,11 @@ use image::{DynamicImage, ImageFormat};
 use regex::Regex;
 use sha1::{Digest, Sha1};
 use tokio::sync::Semaphore;
+use tracing::Instrument as _;
 use crate::log::LogSink;
 use crate::model::ProcessedImage;
 use crate::profile::{self, ImagePath};
-use crate::throttle::HostTimes;
+use crate::http::Http;
 
 pub fn url_sha1(url: &str) -> String {
     let mut hasher = Sha1::new();
@@ -171,13 +172,12 @@ pub fn strip_external_imgs(html: &str) -> String {
 /// Downloads and processes a single image.
 ///
 /// Holds one permit from `sem` for the whole download + CPU processing, which
-/// bounds total concurrent image work globally. Uses `throttled_get` to respect
+/// bounds total concurrent image work globally. Uses `get_throttled` to respect
 /// per-host rate limits. Failures are reported through `log` and yield `None`.
 pub async fn download_image(
-    client:    &wreq::Client,
+    http:      &Http,
     abs_url:   String,
     max_width: u32,
-    times:     &HostTimes,
     sem:       &Semaphore,
     log:       LogSink,
 ) -> Option<ProcessedImage> {
@@ -186,8 +186,8 @@ pub async fn download_image(
     profile::record_sem_wait(sem_t.elapsed());
 
     let bytes = {
-        let _http_span = tracing::info_span!("http_fetch", url = %abs_url).entered();
-        match crate::throttle::throttled_get(client, &abs_url, times).await {
+        let span = tracing::info_span!("http_fetch", url = %abs_url);
+        match http.get_throttled(&abs_url).instrument(span).await {
             Err(e) => {
                 log.println(&format!("Image fetch error ({}): {}", abs_url, e));
                 return None;

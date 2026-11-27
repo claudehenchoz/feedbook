@@ -9,22 +9,22 @@ use tokio::sync::Semaphore;
 use tracing::Instrument as _;
 use crate::config::{Concurrency, ResolvedFeedConfig};
 use crate::feed::FeedItem;
+use crate::http::Http;
 use crate::images::{self, ImageRef};
 use crate::log::LogSink;
 use crate::model::{Article, ProcessedImage};
 use crate::sanitize;
 use crate::scraper;
-use crate::throttle::{self, HostTimes};
 
 /// One freshly scraped article plus the images downloaded for it.
 pub type Scraped = (Article, Vec<ProcessedImage>);
 
 pub struct ArticlePipeline<'a> {
     cfg:               &'a ResolvedFeedConfig,
-    client:            &'a wreq::Client,
+    /// Per-feed throttle: requests to one host within this feed are spaced.
+    http:              Http,
     log:               &'a LogSink,
     concurrency:       Concurrency,
-    host_times:        HostTimes,
     sanitizer:         Arc<Builder<'static>>,
     /// Global cap on in-flight image downloads + processing.
     image_sem:         Semaphore,
@@ -38,17 +38,16 @@ impl<'a> ArticlePipeline<'a> {
     /// `cached_images` are keys already in the cache; they are never re-downloaded.
     pub fn new(
         cfg: &'a ResolvedFeedConfig,
-        client: &'a wreq::Client,
+        client: &wreq::Client,
         log: &'a LogSink,
         concurrency: Concurrency,
         cached_images: HashSet<String>,
     ) -> Self {
         Self {
             cfg,
-            client,
+            http:              Http::new(client.clone()),
             log,
             concurrency,
-            host_times:        throttle::new_host_times(),
             sanitizer:         sanitize::build_sanitizer(),
             image_sem:         Semaphore::new(concurrency.images),
             seen_images:       Mutex::new(cached_images),
@@ -76,7 +75,7 @@ impl<'a> ArticlePipeline<'a> {
     async fn process(&self, item: FeedItem) -> Option<Scraped> {
         let item_url = item.url.clone();
         let article = scraper::scrape_article(
-            self.client, item, self.sanitizer.clone(), &self.host_times, self.log.clone(),
+            &self.http, item, self.sanitizer.clone(), self.log.clone(),
             self.content_selectors.clone(), self.remove_selectors.clone(),
         ).await;
 
@@ -103,8 +102,8 @@ impl<'a> ArticlePipeline<'a> {
 
         futures::stream::iter(to_download)
             .map(|r| images::download_image(
-                self.client, r.url, self.cfg.max_image_width,
-                &self.host_times, &self.image_sem, self.log.clone(),
+                &self.http, r.url, self.cfg.max_image_width,
+                &self.image_sem, self.log.clone(),
             ))
             .buffer_unordered(self.concurrency.images)
             .filter_map(|r| async move { r })

@@ -6,6 +6,7 @@ mod epub;
 mod error;
 mod feed;
 mod hostname;
+mod http;
 mod images;
 mod log;
 mod model;
@@ -14,9 +15,7 @@ mod profile;
 mod run;
 mod sanitize;
 mod scraper;
-mod throttle;
 
-use std::time::Duration;
 use clap::Parser;
 use cli::Args;
 use error::AppError;
@@ -95,11 +94,7 @@ async fn main() -> Result<(), AppError> {
     }
 
     let concurrency = plan.concurrency;
-    let client = wreq::Client::builder()
-        .emulation(wreq_util::Emulation::Firefox139)
-        .timeout(Duration::from_secs(10))
-        .connect_timeout(Duration::from_secs(5))
-        .build()?;
+    let client = http::Http::build_client()?;
 
     cache::prune_expired(&cache::open_db(&plan.db_path)?)?;
 
