@@ -1,6 +1,9 @@
 use chrono::{DateTime, Utc};
 use crate::error::AppError;
 
+/// Title used when neither the feed nor the cache provides one.
+pub const DEFAULT_TITLE: &str = "Feed";
+
 pub struct FeedItem {
     pub url: String,
     pub title: Option<String>,
@@ -62,7 +65,7 @@ pub async fn fetch_feed(
     let feed_title = feed
         .title
         .map(|t| t.content)
-        .unwrap_or_else(|| "Feed".to_string());
+        .unwrap_or_else(|| DEFAULT_TITLE.to_string());
 
     let feed_link = feed.links.into_iter().next().map(|l| l.href);
 

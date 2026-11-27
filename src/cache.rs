@@ -14,8 +14,11 @@ const TTL_SECS: i64 = 90 * 24 * 60 * 60;
 /// Per-feed cap on cached articles (most recently fetched kept).
 const MAX_ARTICLES_PER_FEED: i64 = 500;
 
+/// Handle to the cache. Not `Send`: keep it on the task that opened it.
+pub type Db = Connection;
+
 /// Opens (creating if needed) the cache at `path` and applies schema migrations.
-pub fn open_db(path: &Path) -> Result<Connection, AppError> {
+pub fn open_db(path: &Path) -> Result<Db, AppError> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
