@@ -223,9 +223,14 @@ async fn cover_template(
         return Ok(Some(template));
     }
 
-    let favicon = cover::fetch_favicon(client, &cfg.url, feed_link)
+    // Own task so a panic while scraping a third-party homepage degrades to
+    // "no favicon" instead of failing the feed.
+    let (client, url, link) = (client.clone(), cfg.url.clone(), feed_link.map(str::to_owned));
+    let favicon = tokio::spawn(async move { cover::fetch_favicon(&client, &url, link.as_deref()).await })
         .instrument(tracing::info_span!("favicon_fetch"))
-        .await;
+        .await
+        .ok()
+        .flatten();
     log.println("Generating cover template...");
 
     let title = cfg.display_name();
