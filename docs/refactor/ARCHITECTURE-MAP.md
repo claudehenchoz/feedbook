@@ -51,3 +51,15 @@ images → throttle, log. No cycles, but storage (cache) and output (epub) depen
 ## Tests/build/tooling
 - `cargo test` only in the tag-triggered release workflow; no CI on push/PR; no clippy/fmt gate.
 - Code style is hand-aligned (not rustfmt).
+
+## Areas with no entropy found (baseline scan)
+- **UI / design system:** CLI with line-oriented output (`host: message`). EPUB styling lives once in
+  `epub.rs::STYLESHEET` (+ the cover-page inline style next to it); cover geometry constants once in cover.rs.
+- **Auth / permissions:** none — anonymous outbound HTTP GETs, local file writes. Nothing to unify.
+- **Errors / retries:** single `AppError` (thiserror). Policy was implicit but consistent; no retries.
+  Duplicate found: embedded-font loading ×2 in cover.rs (fixed). Policy written down in ADR-0011.
+- **Tests / build / tooling:** unit tests per module (httpmock for HTTP, `:memory:` SQLite); no integration
+  harness for the binary → an e2e fixture comparison against the master binary was used during the refactor
+  (scripted outside the repo; see PROGRESS.md). Release workflow builds 5 targets via `cross`.
+
+## End state (2026-11-28) — see CLAUDE.md and ADR-0011 for the layered module map.

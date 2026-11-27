@@ -100,6 +100,73 @@ fn module_dependencies_match_declared_graph() {
     assert!(problems.is_empty(), "dependency rule violations:\n{}", problems.join("\n"));
 }
 
+/// ADR-0011: layers. A module may depend on its own layer or lower, never higher.
+///   0 foundation    — plain data, pure helpers, cross-cutting sinks
+///   1 services      — one external system or format each (HTTP, SQLite, feed, HTML, images, cover, EPUB, config file)
+///   2 orchestration — sequencing of services for one feed
+const LAYERS: &[(&str, u8)] = &[
+    ("cli", 0), ("error", 0), ("hostname", 0), ("log", 0), ("model", 0), ("profile", 0), ("sanitize", 0),
+    ("cache", 1), ("config", 1), ("cover", 1), ("epub", 1), ("feed", 1), ("http", 1), ("images", 1), ("scraper", 1),
+    ("pipeline", 2), ("run", 2),
+];
+
+fn layer(module: &str) -> u8 {
+    LAYERS.iter().find(|(m, _)| *m == module).map(|(_, l)| *l)
+        .unwrap_or_else(|| panic!("{module} has no layer in LAYERS"))
+}
+
+#[test]
+fn dependencies_point_down_the_layers() {
+    let mut problems = Vec::new();
+    for (module, deps) in ALLOWED_DEPS {
+        for dep in *deps {
+            if layer(dep) > layer(module) {
+                problems.push(format!("{module} (layer {}) -> {dep} (layer {})", layer(module), layer(dep)));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "upward dependencies:\n{}", problems.join("\n"));
+}
+
+#[test]
+fn declared_graph_is_acyclic() {
+    fn visit<'a>(m: &'a str, stack: &mut Vec<&'a str>, done: &mut Vec<&'a str>) -> Result<(), String> {
+        if done.contains(&m) { return Ok(()); }
+        if let Some(i) = stack.iter().position(|s| *s == m) {
+            return Err(format!("cycle: {} -> {m}", stack[i..].join(" -> ")));
+        }
+        stack.push(m);
+        let deps = ALLOWED_DEPS.iter().find(|(n, _)| *n == m).map(|(_, d)| *d).unwrap_or(&[]);
+        for dep in deps {
+            visit(dep, stack, done)?;
+        }
+        stack.pop();
+        done.push(m);
+        Ok(())
+    }
+    let mut done = Vec::new();
+    for (m, _) in ALLOWED_DEPS {
+        visit(m, &mut Vec::new(), &mut done).unwrap();
+    }
+}
+
+/// The table is the single source of truth only if it has no stale edges either.
+#[test]
+fn declared_edges_are_all_used() {
+    let actual: std::collections::HashMap<String, std::collections::BTreeSet<String>> = sources().into_iter()
+        .map(|(path, src)| (Path::new(&path).file_stem().unwrap().to_string_lossy().to_string(), crate_deps(&src)))
+        .collect();
+    let mut stale = Vec::new();
+    for (module, deps) in ALLOWED_DEPS {
+        for dep in *deps {
+            if !actual.get(*module).is_some_and(|a| a.contains(*dep)) {
+                stale.push(format!("{module} -> {dep}"));
+            }
+        }
+    }
+    assert!(stale.is_empty(), "declared but unused edges (remove them):\n{}", stale.join("\n"));
+}
+
 /// ADR-0001: every declared dependency is used somewhere in `src/`.
 #[test]
 fn no_unused_dependencies() {

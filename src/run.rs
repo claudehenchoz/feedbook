@@ -38,7 +38,7 @@ pub async fn run_feed(
     log.println(&format!("Feed: {}{}", feed.title, if feed.not_modified { " (unchanged)" } else { "" }));
 
     // ── Scrape new articles (+ their images) and cache them ──────────────────
-    let to_fetch = new_items(&conn, cfg, feed.items)?;
+    let to_fetch = select_new_items(feed.items, &cache::get_cached_urls(&conn, &cfg.url)?, cfg);
     let cached_images = if cfg.no_images { HashSet::new() } else { cache::get_cached_image_sha1s(&conn)? };
     let scraped = ArticlePipeline::new(cfg, client, &log, concurrency, cached_images)
         .run(to_fetch)
@@ -62,11 +62,10 @@ pub async fn run_feed(
     let output_display = output_path.display().to_string();
     let fingerprint = compute_fingerprint(&feed.title, &articles, cfg);
     if !cfg.force {
-        if let Some((prev_fp, prev_path)) = cache::get_fingerprint(&conn, &cfg.url)? {
-            if prev_fp == fingerprint && Path::new(&prev_path).exists() {
-                log.println(&format!("Unchanged, skipping rebuild: {}", prev_path));
-                return Ok(FeedOutcome::Skipped);
-            }
+        let previous = cache::get_fingerprint(&conn, &cfg.url)?;
+        if let Some(prev_path) = up_to_date_output(previous, &fingerprint, |p| Path::new(p).exists()) {
+            log.println(&format!("Unchanged, skipping rebuild: {}", prev_path));
+            return Ok(FeedOutcome::Skipped);
         }
     }
 
@@ -150,12 +149,21 @@ async fn fetch_feed_state(conn: &Db, client: &wreq::Client, cfg: &ResolvedFeedCo
 
 /// Feed items to scrape: the first `limit` items, minus those already cached
 /// (unless `force`).
-fn new_items(conn: &Db, cfg: &ResolvedFeedConfig, mut items: Vec<FeedItem>) -> Result<Vec<FeedItem>, AppError> {
-    let cached: HashSet<String> = cache::get_cached_urls(conn, &cfg.url)?;
+fn select_new_items(mut items: Vec<FeedItem>, cached_urls: &HashSet<String>, cfg: &ResolvedFeedConfig) -> Vec<FeedItem> {
     if let Some(n) = cfg.limit {
         items.truncate(n);
     }
-    Ok(items.into_iter().filter(|item| cfg.force || !cached.contains(&item.url)).collect())
+    items.into_iter().filter(|item| cfg.force || !cached_urls.contains(&item.url)).collect()
+}
+
+/// Rebuild decision: returns the previous output path when it was built from the
+/// same fingerprint and still exists (so the rebuild can be skipped).
+fn up_to_date_output(
+    previous: Option<(String, String)>,
+    fingerprint: &str,
+    exists: impl Fn(&str) -> bool,
+) -> Option<String> {
+    previous.filter(|(fp, path)| fp == fingerprint && exists(path)).map(|(_, path)| path)
 }
 
 fn output_path(cfg: &ResolvedFeedConfig, feed_title: &str) -> PathBuf {
@@ -331,6 +339,37 @@ mod tests {
         let mut cfg2 = make_cfg();
         cfg2.content_selectors = Some(vec!["article".to_string()]);
         assert_ne!(compute_fingerprint("My Feed", &articles, &cfg1), compute_fingerprint("My Feed", &articles, &cfg2));
+    }
+
+    fn item(url: &str) -> FeedItem {
+        FeedItem { url: url.to_string(), title: None, author: None, date: None }
+    }
+
+    #[test]
+    fn select_new_items_applies_limit_before_cache_filter() {
+        let mut cfg = make_cfg();
+        cfg.limit = Some(2);
+        let cached: HashSet<String> = ["https://e.x/a".to_string()].into();
+        let picked = select_new_items(vec![item("https://e.x/a"), item("https://e.x/b"), item("https://e.x/c")], &cached, &cfg);
+        let urls: Vec<&str> = picked.iter().map(|i| i.url.as_str()).collect();
+        assert_eq!(urls, ["https://e.x/b"]);
+    }
+
+    #[test]
+    fn select_new_items_force_refetches_cached() {
+        let mut cfg = make_cfg();
+        cfg.force = true;
+        let cached: HashSet<String> = ["https://e.x/a".to_string()].into();
+        assert_eq!(select_new_items(vec![item("https://e.x/a")], &cached, &cfg).len(), 1);
+    }
+
+    #[test]
+    fn up_to_date_requires_same_fingerprint_and_existing_file() {
+        let prev = || Some(("fp1".to_string(), "out.epub".to_string()));
+        assert_eq!(up_to_date_output(prev(), "fp1", |_| true).as_deref(), Some("out.epub"));
+        assert_eq!(up_to_date_output(prev(), "fp2", |_| true), None);
+        assert_eq!(up_to_date_output(prev(), "fp1", |_| false), None);
+        assert_eq!(up_to_date_output(None, "fp1", |_| true), None);
     }
 
     #[test]
