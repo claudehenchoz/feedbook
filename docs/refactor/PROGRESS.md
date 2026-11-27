@@ -28,3 +28,9 @@ See CLAUDE.md. Dependency graph is declared in `tests/architecture.rs::ALLOWED_D
 
 ## Remaining
 Only pending-decision items (P01–P07 in TASKS.md), including merging this branch (P07).
+
+## Public-interface audit (final round)
+Every `pub` item was checked for use outside its module. All remaining ones are either used
+elsewhere or appear in a public signature (`RunPlan`, `FetchOutcome`/`FeedData`, `CachedTemplate`,
+`LogFile`, `Scraped`, `ProfileLayer`/`ProfileHandle`). The TOML schema structs (`Raw*`) were `pub`
+without outside users and are now private, so `config::plan_run` is the single way in.
