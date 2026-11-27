@@ -1,0 +1,24 @@
+name: CI
+
+# Quality gate. Runs on every push/PR and is reused by the release workflow,
+# so there is exactly one definition of "the build is green".
+on:
+  push:
+    branches: ['**']
+    tags-ignore: ['**']
+  pull_request:
+  workflow_call:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests (unit + architecture rules in tests/architecture.rs)
+        run: cargo test --locked
