@@ -258,7 +258,10 @@ pub fn build_epub(
 
     all_chapters.extend(article_chapters);
 
-    for img in epub_images.values() {
+    // Sorted so identical inputs produce identical archives (HashMap order is random).
+    let mut sorted_images: Vec<&ProcessedImage> = epub_images.values().collect();
+    sorted_images.sort_by(|a, b| a.filename.cmp(&b.filename));
+    for img in sorted_images {
         builder = builder.resource((img.filename.as_str(), img.data.as_slice()));
     }
 
