@@ -5,6 +5,11 @@ use crate::error::AppError;
 
 static FONT_BYTES: &[u8] = include_bytes!("../assets/texgyreheros-bold.otf");
 
+/// The embedded cover font (TeX Gyre Heros Bold).
+fn load_font() -> Result<FontRef<'static>, AppError> {
+    FontRef::try_from_slice(FONT_BYTES).map_err(|e| AppError::Other(format!("Font load error: {e}")))
+}
+
 const W: u32 = 632;
 const H: u32 = 840;
 const COLS: u32 = 9;
@@ -203,8 +208,7 @@ pub fn generate_cover_template(
     favicon_data: Option<&[u8]>,
 ) -> Result<CoverTemplate, AppError> {
     let mut img = RgbaImage::from_pixel(W, H, Rgba([255, 255, 255, 255]));
-    let font = FontRef::try_from_slice(FONT_BYTES)
-        .map_err(|e| AppError::Other(format!("Font load error: {e}")))?;
+    let font = load_font()?;
 
     let margin_x      = 40.0f32;
     let margin_bottom = 40.0f32;
@@ -257,8 +261,7 @@ pub fn apply_date_to_cover(
     date: Option<DateTime<Utc>>,
 ) -> Result<Vec<u8>, AppError> {
     if let Some(d) = date {
-        let font = FontRef::try_from_slice(FONT_BYTES)
-            .map_err(|e| AppError::Other(format!("Font load error: {e}")))?;
+        let font = load_font()?;
 
         let margin_x         = 40.0f32;
         let date_scale       = PxScale::from(15.0);
