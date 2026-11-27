@@ -58,11 +58,10 @@ async fn run_feed(
     cfg: &ResolvedFeedConfig,
     db_path: &Path,
     client: &wreq::Client,
-    log_file: Option<log::LogFile>,
+    run_log: LogSink,
     concurrency: Concurrency,
 ) -> Result<FeedOutcome, AppError> {
     let mut conn = cache::open_db(db_path)?;
-    let run_log = LogSink::new(hostname::log_prefix(&cfg.url)).with_file_opt(log_file.clone());
 
     cache::prune_feed(&conn, &cfg.url)?;
     let cached_urls: HashSet<String> = cache::get_cached_urls(&conn, &cfg.url)?;
@@ -400,7 +399,7 @@ async fn run_feed(
     Ok(FeedOutcome::Updated { new_articles: pipeline_result.len() })
 }
 
-fn print_run_report(outcomes: &[(String, Result<FeedOutcome, ()>)]) {
+fn print_run_report(outcomes: &[(String, Result<FeedOutcome, ()>)], log: &LogSink) {
     let mut updated: Vec<(&str, usize)> = vec![];
     let mut skipped: Vec<&str>          = vec![];
     let mut errors:  Vec<&str>          = vec![];
@@ -432,7 +431,7 @@ fn print_run_report(outcomes: &[(String, Result<FeedOutcome, ()>)]) {
     }
 
     println!();
-    println!("{}", if parts.is_empty() { "Nothing to do.".to_string() } else { parts.join(" · ") });
+    log.println(&if parts.is_empty() { "Nothing to do.".to_string() } else { parts.join(" · ") });
 }
 
 #[tokio::main]
@@ -462,25 +461,11 @@ async fn main() -> Result<(), AppError> {
 
     let plan = config::plan_run(&args)?;
 
-    let log_file: Option<log::LogFile> = if plan.log_to_file {
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .unwrap_or_else(|| PathBuf::from("."));
-        let path = exe_dir.join("feedbook.log");
-        match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&path) {
-            Ok(f) => Some(std::sync::Arc::new(std::sync::Mutex::new(std::io::BufWriter::new(f)))),
-            Err(e) => {
-                eprintln!("Warning: could not open log file {}: {e}", path.display());
-                None
-            }
-        }
-    } else {
-        None
-    };
+    let log_file = if plan.log_to_file { log::open_log_file() } else { None };
+    let run_log = LogSink::new("", log_file.clone());
 
     if plan.feeds.is_empty() {
-        println!("No feeds to process.");
+        run_log.println("No feeds to process.");
         return Ok(());
     }
 
@@ -500,10 +485,11 @@ async fn main() -> Result<(), AppError> {
             let log_file = log_file.clone();
             async move {
                 let name = cfg.display_name();
-                let outcome = match run_feed(&cfg, db_path, &client, log_file, concurrency).await {
+                let feed_log = LogSink::new(hostname::log_prefix(&cfg.url), log_file);
+                let outcome = match run_feed(&cfg, db_path, &client, feed_log.clone(), concurrency).await {
                     Ok(o) => Ok(o),
                     Err(e) => {
-                        eprintln!("{}: Error: {e}", hostname::log_prefix(&cfg.url));
+                        feed_log.eprintln(&format!("Error: {e}"));
                         Err(())
                     }
                 };
@@ -514,7 +500,7 @@ async fn main() -> Result<(), AppError> {
         .collect::<Vec<_>>()
         .await;
 
-    print_run_report(&outcomes);
+    print_run_report(&outcomes, &run_log);
 
     if plan.report_times || args.trace.is_some() {
         profile_handle.print_summary();
