@@ -112,15 +112,15 @@ fn inject_kobo_spans(xhtml: &str, chapter: usize) -> String {
 fn find_tag_end(xhtml: &str, tag_start: usize) -> usize {
     let rest = &xhtml[tag_start..];
     // Comments
-    if rest.starts_with("<!--") {
-        if let Some(rel) = rest[4..].find("-->") {
+    if let Some(after) = rest.strip_prefix("<!--") {
+        if let Some(rel) = after.find("-->") {
             return tag_start + 4 + rel + 2; // index of '>' in "-->"
         }
         return xhtml.len() - 1;
     }
     // Processing instructions
-    if rest.starts_with("<?") {
-        if let Some(rel) = rest[2..].find("?>") {
+    if let Some(after) = rest.strip_prefix("<?") {
+        if let Some(rel) = after.find("?>") {
             return tag_start + 2 + rel + 1; // index of '>' in "?>"
         }
         return xhtml.len() - 1;
