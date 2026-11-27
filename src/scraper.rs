@@ -47,7 +47,7 @@ pub async fn scrape_article(
         let remove_sels = remove_selectors;
         let html_copy = html.clone();
         let custom_html = tokio::task::spawn_blocking(move || {
-            let html = crate::images::sanitize_data_attrs(&html_copy);
+            let html = crate::sanitize::sanitize_data_attrs(&html_copy);
             let doc = Document::from(html.as_str());
             if let Some(rm) = remove_sels {
                 for sel in rm.iter() {
@@ -88,7 +88,7 @@ pub async fn scrape_article(
     let parse_result = tokio::task::spawn_blocking(move || {
         let _enter = readability_span.enter();
         crate::profile::cpu_timed(|| {
-            let html = crate::images::sanitize_data_attrs(&html);
+            let html = crate::sanitize::sanitize_data_attrs(&html);
             Readability::new(html, Some(&url_str), None)
                 .and_then(|mut r| r.parse())
                 .map(|a| (a.title, a.byline, a.published_time, a.content.to_string()))

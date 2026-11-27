@@ -157,6 +157,48 @@ fn fixup_xhtml(html: &str) -> String {
         .replace("</figcaption>", "</div>")
 }
 
+/// Neutralizes `data-*` attributes whose values could be misinterpreted as image
+/// sources by dom_smoothie's `fix_lazy_images` pass. That pass copies any
+/// attribute value containing an image-extension substring into `src` or `srcset`,
+/// which corrupts `src` when sites put JSON blobs (Substack's `data-attrs`) or
+/// bare filenames (Rock Paper Shotgun's `data-uri`) on their img tags.
+///
+/// We blank the value rather than remove the attribute to keep surrounding HTML
+/// well-formed and minimize churn.
+pub fn sanitize_data_attrs(html: &str) -> String {
+    static ATTR_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = ATTR_RE.get_or_init(|| {
+        // Matches: data-foo="value" — any data-* attribute with a double-quoted value.
+        Regex::new(r#"(data-[a-zA-Z0-9_:.\-]*)="([^"]*)""#).unwrap()
+    });
+
+    // Image extensions dom_smoothie's heuristic keys on.
+    const IMG_EXTS: &[&str] = &[
+        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp", ".svg",
+    ];
+
+    re.replace_all(html, |caps: &regex::Captures| {
+        let name = &caps[1];
+        let value = &caps[2];
+        let lower = value.to_ascii_lowercase();
+
+        // Blank if the value contains structural JSON characters (Substack case)
+        // OR any image extension substring (Rock Paper Shotgun case, and the
+        // general pattern of data-* attrs whose values dom_smoothie would grab).
+        let looks_like_image_hint =
+            value.contains('{')
+            || value.contains("&quot;")
+            || IMG_EXTS.iter().any(|ext| lower.contains(ext));
+
+        if looks_like_image_hint {
+            format!(r#"{}="""#, name)
+        } else {
+            caps[0].to_string()
+        }
+    })
+    .into_owned()
+}
+
 /// Maps HTML4 named character references to their numeric equivalents.
 /// Returns None for the 5 XML-predefined entities (valid without a DTD)
 /// and for any name not in the HTML4 set.
@@ -564,5 +606,30 @@ mod tests {
         let result = sanitize_html(&sanitizer, r#"<p style="color:red">text</p>"#);
         assert!(!result.contains("style="), "got: {}", result);
         assert!(result.contains("<p>text</p>"));
+    }
+
+    // ── sanitize_data_attrs ───────────────────────────────────────────────────
+
+    #[test]
+    fn sanitize_data_attrs_blanks_json_value() {
+        let html = r#"<img data-attrs="{&quot;src&quot;:&quot;https://cdn.example.com/img.jpg&quot;}" src="photo.jpg" />"#;
+        let result = sanitize_data_attrs(html);
+        assert!(result.contains(r#"data-attrs="""#));
+        assert!(result.contains(r#"src="photo.jpg""#)); // src untouched
+    }
+
+    #[test]
+    fn sanitize_data_attrs_blanks_image_extension() {
+        let html = r#"<img data-src="https://example.com/photo.png" src="fallback.jpg" />"#;
+        let result = sanitize_data_attrs(html);
+        assert!(result.contains(r#"data-src="""#));
+    }
+
+    #[test]
+    fn sanitize_data_attrs_keeps_innocuous_value() {
+        let html = r#"<div data-id="12345" data-count="42">content</div>"#;
+        let result = sanitize_data_attrs(html);
+        assert!(result.contains(r#"data-id="12345""#));
+        assert!(result.contains(r#"data-count="42""#));
     }
 }

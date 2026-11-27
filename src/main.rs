@@ -237,7 +237,7 @@ async fn run_feed(
                                 } else {
                                     let img_urls = {
                                         let _s = tracing::info_span!("extract_images").entered();
-                                        images::extract_image_urls(
+                                        images::image_refs(
                                             article.html.as_deref().unwrap_or(""),
                                             &article.url,
                                         )
@@ -247,7 +247,7 @@ async fn run_feed(
                                         let mut seen = seen_sha1s.lock().await;
                                         img_urls
                                             .into_iter()
-                                            .filter(|(_, u)| seen.insert(images::url_sha1(u)))
+                                            .filter(|r| seen.insert(r.key()))
                                             .collect::<Vec<_>>()
                                     };
 
@@ -257,14 +257,14 @@ async fn run_feed(
                                             let host_times = host_times.clone();
                                             let image_sem  = image_sem.clone();
                                             let run_log    = run_log.clone();
-                                            move |(_raw_src, abs_url)| {
+                                            move |image_ref: images::ImageRef| {
                                                 let client     = client.clone();
                                                 let host_times = host_times.clone();
                                                 let image_sem  = image_sem.clone();
                                                 let run_log    = run_log.clone();
                                                 async move {
                                                     images::download_image(
-                                                        &client, abs_url,
+                                                        &client, image_ref.url,
                                                         max_w, &host_times, &image_sem,
                                                         run_log,
                                                     ).await
@@ -347,8 +347,8 @@ async fn run_feed(
             all_articles
                 .iter()
                 .filter_map(|a| a.html.as_deref().zip(Some(a.url.as_str())))
-                .flat_map(|(html, url)| images::extract_image_urls(html, url))
-                .map(|(_, abs)| images::url_sha1(&abs))
+                .flat_map(|(html, url)| images::image_refs(html, url))
+                .map(|r| r.key())
                 .filter(|s| seen.insert(s.clone()))
                 .collect()
         };
