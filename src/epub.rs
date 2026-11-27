@@ -218,6 +218,66 @@ fn build_chapter_xhtml(
     }
 }
 
+pub fn build_epub(
+    feed_title:  &str,
+    articles:    &[ScrapedArticle],
+    epub_images: &HashMap<String, ProcessedImage>,
+    cover_png:   Option<Vec<u8>>,
+    output_path: &PathBuf,
+    kobo:        bool,
+) -> Result<(), AppError> {
+    let article_chapters: Vec<EpubChapter> = {
+        let _span = tracing::info_span!("epub_chapters").entered();
+        articles
+            .iter()
+            .enumerate()
+            .map(|(i, article)| {
+                let xhtml = build_chapter_xhtml(article, epub_images, i + 1, kobo);
+                let title = article.title.as_deref().unwrap_or("Untitled");
+                EpubChapter::new(title).xhtml(xhtml)
+            })
+            .collect()
+    };
+
+    let mut builder = Epub::builder()
+        .identifier(feed_title)
+        .title(feed_title)
+        .creator("Feedbook")
+        .language("en")
+        .resource(("stylesheet.css", STYLESHEET));
+
+    let mut all_chapters: Vec<EpubChapter> = Vec::new();
+
+    if let Some(png_bytes) = cover_png {
+        builder = builder.cover_image(("cover.png", png_bytes));
+        let cover_xhtml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head><title>Cover</title><style type="text/css">body{margin:0;padding:0;}img{width:100%;display:block;}</style></head>
+<body><img src="cover.png" alt="Cover"/></body>
+</html>"#;
+        all_chapters.push(EpubChapter::new("Cover").xhtml(cover_xhtml));
+    }
+
+    all_chapters.extend(article_chapters);
+
+    for img in epub_images.values() {
+        builder = builder.resource((img.filename.as_str(), img.data.as_slice()));
+    }
+
+    {
+        let _span = tracing::info_span!("epub_zip_write").entered();
+        builder
+            .chapter(all_chapters)
+            .write()
+            .compression(1)
+            .save(output_path)
+            .map_err(|e| AppError::Epub(e.to_string()))?;
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,64 +395,4 @@ mod tests {
         assert!(result.is_ok(), "build_epub kobo failed: {:?}", result);
         assert!(output.exists());
     }
-}
-
-pub fn build_epub(
-    feed_title:  &str,
-    articles:    &[ScrapedArticle],
-    epub_images: &HashMap<String, ProcessedImage>,
-    cover_png:   Option<Vec<u8>>,
-    output_path: &PathBuf,
-    kobo:        bool,
-) -> Result<(), AppError> {
-    let article_chapters: Vec<EpubChapter> = {
-        let _span = tracing::info_span!("epub_chapters").entered();
-        articles
-            .iter()
-            .enumerate()
-            .map(|(i, article)| {
-                let xhtml = build_chapter_xhtml(article, epub_images, i + 1, kobo);
-                let title = article.title.as_deref().unwrap_or("Untitled");
-                EpubChapter::new(title).xhtml(xhtml)
-            })
-            .collect()
-    };
-
-    let mut builder = Epub::builder()
-        .identifier(feed_title)
-        .title(feed_title)
-        .creator("Feedbook")
-        .language("en")
-        .resource(("stylesheet.css", STYLESHEET));
-
-    let mut all_chapters: Vec<EpubChapter> = Vec::new();
-
-    if let Some(png_bytes) = cover_png {
-        builder = builder.cover_image(("cover.png", png_bytes));
-        let cover_xhtml = r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml">
-<head><title>Cover</title><style type="text/css">body{margin:0;padding:0;}img{width:100%;display:block;}</style></head>
-<body><img src="cover.png" alt="Cover"/></body>
-</html>"#;
-        all_chapters.push(EpubChapter::new("Cover").xhtml(cover_xhtml));
-    }
-
-    all_chapters.extend(article_chapters);
-
-    for img in epub_images.values() {
-        builder = builder.resource((img.filename.as_str(), img.data.as_slice()));
-    }
-
-    {
-        let _span = tracing::info_span!("epub_zip_write").entered();
-        builder
-            .chapter(all_chapters)
-            .write()
-            .compression(1)
-            .save(output_path)
-            .map_err(|e| AppError::Epub(e.to_string()))?;
-    }
-
-    Ok(())
 }

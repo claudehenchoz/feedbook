@@ -151,6 +151,26 @@ pub fn load_config(cli_config_path: Option<&str>) -> Result<Option<(RawConfig, P
     Ok(Some((raw, path)))
 }
 
+fn config_search_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            paths.push(dir.join("feedbook.toml"));
+        }
+    }
+
+    if let Ok(cwd) = std::env::current_dir() {
+        paths.push(cwd.join("feedbook.toml"));
+    }
+
+    if let Some(config_dir) = dirs::config_dir() {
+        paths.push(config_dir.join("feedbook").join("feedbook.toml"));
+    }
+
+    paths
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,24 +295,4 @@ mod tests {
         let cfg = merge(&cli, &defaults, &feed, Path::new("."));
         assert_eq!(cfg.url, "https://example.com/rss");
     }
-}
-
-fn config_search_paths() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            paths.push(dir.join("feedbook.toml"));
-        }
-    }
-
-    if let Ok(cwd) = std::env::current_dir() {
-        paths.push(cwd.join("feedbook.toml"));
-    }
-
-    if let Some(config_dir) = dirs::config_dir() {
-        paths.push(config_dir.join("feedbook").join("feedbook.toml"));
-    }
-
-    paths
 }
