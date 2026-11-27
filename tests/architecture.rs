@@ -186,3 +186,18 @@ fn sqlite_only_in_cache_module() {
         .collect();
     assert!(offenders.is_empty(), "SQL outside cache.rs in: {offenders:?}");
 }
+
+/// ADR-0008: user-facing output goes through `log::LogSink` (mirrored to feedbook.log).
+/// main.rs prints the banner before logging exists; profile.rs prints its report table.
+#[test]
+fn console_output_only_via_log_sink() {
+    let allowed = ["src/log.rs", "src/main.rs", "src/profile.rs"];
+    let offenders: Vec<String> = sources().into_iter()
+        .filter(|(path, src)| {
+            let code = production_code(src);
+            !allowed.contains(&path.as_str()) && (code.contains("println!") || code.contains("eprint!"))
+        })
+        .map(|(path, _)| path)
+        .collect();
+    assert!(offenders.is_empty(), "use LogSink instead of println!/eprintln! in: {offenders:?}");
+}
