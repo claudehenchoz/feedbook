@@ -100,8 +100,7 @@ async fn run_feed(
     let mut conn = cache::open_db(&db_path)?;
     let run_log = LogSink::new(hostname::log_prefix(&cfg.url)).with_file_opt(log_file.clone());
 
-    // Per-feed prune (TTL + per-feed cap)
-    cache::prune(&conn, &cfg.url)?;
+    cache::prune_feed(&conn, &cfg.url)?;
     let cached_urls: HashSet<String> = cache::get_cached_urls(&conn, &cfg.url)?;
 
     let cached_headers = cache::get_feed_headers(&conn, &cfg.url)?;
@@ -170,7 +169,8 @@ async fn run_feed(
     // Key covers by feed URL + name only (no date) so the expensive template is
     // reused across runs; only the date/time overlay is re-applied each time.
     let template_key         = format!("{}|{}", cfg.url, cfg.name.as_deref().unwrap_or(""));
-    let cover_template_cache = cache::get_cached_cover(&conn, &template_key)?;
+    let cover_template_cache = cache::get_cached_cover(&conn, &template_key)?
+        .and_then(|c| cover::CoverTemplate::from_raw(c.width, c.height, c.data));
     let had_cached_template  = cover_template_cache.is_some();
 
     // ── Arm A: per-article scrape → per-article image download ───────────────
@@ -293,14 +293,7 @@ async fn run_feed(
 
     {
         let _span = tracing::info_span!("db_inserts").entered();
-        let tx = conn.transaction()?;
-        for (article, article_images) in &pipeline_result {
-            for img in article_images {
-                cache::insert_image(&tx, img)?;
-            }
-            cache::insert_article(&tx, &cfg.url, article)?;
-        }
-        tx.commit()?;
+        cache::store_scraped(&mut conn, &cfg.url, &pipeline_result)?;
     }
 
     // ── Load from DB (respects limit) ────────────────────────────────────────
@@ -376,7 +369,7 @@ async fn run_feed(
     // ── 1. Get or build the static template ──────────────────────────────────
     let template: cover::CoverTemplate = if let Some(cached) = cover_template_cache {
         run_log.println("Cover template cached");
-        cover::CoverTemplate { width: cached.width, height: cached.height, rgba: cached.data }
+        cached
     } else {
         let favicon = {
             let _span = tracing::info_span!("favicon_fetch").entered();
@@ -575,7 +568,7 @@ async fn main() -> Result<(), AppError> {
         .connect_timeout(Duration::from_secs(5))
         .build()?;
 
-    cache::prune_images(&cache::open_db(&db_path)?)?;
+    cache::prune_expired(&cache::open_db(&db_path)?)?;
 
     let any_report_times = args.report_times.unwrap_or(false)
         || feeds_to_run.iter().any(|f| f.report_times);

@@ -185,6 +185,17 @@ pub struct CoverTemplate {
     pub rgba:   Vec<u8>,
 }
 
+impl CoverTemplate {
+    /// Rebuilds a template from cached raw RGBA, rejecting buffers whose
+    /// dimensions don't match the current cover layout (e.g. caches written
+    /// by releases that rendered 1264×1680 covers).
+    pub fn from_raw(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        let expected_len = (W as usize) * (H as usize) * 4;
+        (width == W && height == H && rgba.len() == expected_len)
+            .then_some(Self { width, height, rgba })
+    }
+}
+
 /// Generates the static cover template (title + favicon grid) without any date/time text.
 /// The title is constrained to end before x=400, leaving the top-right corner blank for the date.
 pub fn generate_cover_template(
@@ -542,6 +553,18 @@ mod tests {
         assert_eq!(tmpl.width, W);
         assert_eq!(tmpl.height, H);
         assert_eq!(tmpl.rgba.len(), (W * H * 4) as usize);
+    }
+
+    #[test]
+    fn from_raw_accepts_current_dimensions() {
+        let tmpl = generate_cover_template("T", None).unwrap();
+        assert!(CoverTemplate::from_raw(tmpl.width, tmpl.height, tmpl.rgba).is_some());
+    }
+
+    #[test]
+    fn from_raw_rejects_stale_dimensions() {
+        assert!(CoverTemplate::from_raw(1264, 1680, vec![0; 1264 * 1680 * 4]).is_none());
+        assert!(CoverTemplate::from_raw(W, H, vec![0; 16]).is_none());
     }
 
     #[test]
