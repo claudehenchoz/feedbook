@@ -95,14 +95,12 @@ pub async fn scrape_article(
     let readability_span = tracing::info_span!("readability");
     let parse_result = tokio::task::spawn_blocking(move || {
         let _enter = readability_span.enter();
-        let cpu_t = cpu_time::ThreadTime::now();
-        let html = crate::images::sanitize_data_attrs(&html);
-        let result = Readability::new(html, Some(&url_str), None)
-            .and_then(|mut r| r.parse())
-            .map(|a| (a.title, a.byline, a.published_time, a.content.to_string()));
-        let cpu_ms = cpu_t.elapsed().as_secs_f64() * 1000.0;
-        tracing::debug!(kind = "cpu_time", cpu_ms);
-        result
+        crate::profile::cpu_timed(|| {
+            let html = crate::images::sanitize_data_attrs(&html);
+            Readability::new(html, Some(&url_str), None)
+                .and_then(|mut r| r.parse())
+                .map(|a| (a.title, a.byline, a.published_time, a.content.to_string()))
+        })
     })
     .await
     .ok()         // JoinError → None

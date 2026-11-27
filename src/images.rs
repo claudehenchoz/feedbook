@@ -6,6 +6,7 @@ use regex::Regex;
 use sha1::{Digest, Sha1};
 use tokio::sync::Semaphore;
 use crate::log::LogSink;
+use crate::profile::{self, ImagePath};
 use crate::throttle::HostTimes;
 
 pub struct ProcessedImage {
@@ -204,39 +205,31 @@ pub fn sanitize_data_attrs(html: &str) -> String {
 
 /// Downloads and processes a single image.
 ///
-/// Acquires one permit from `sem` for the duration of the download and
-/// CPU processing, bounding total concurrent image work globally.
-/// Uses `throttled_get` to respect per-host rate limits.
-///
-/// `log_pb` must be a `ProgressBar` belonging to the active `MultiProgress`.
-/// Errors are routed through `log.println()`.
-/// without corrupting the cursor-tracking used for in-place updates.
+/// Holds one permit from `sem` for the whole download + CPU processing, which
+/// bounds total concurrent image work globally. Uses `throttled_get` to respect
+/// per-host rate limits. Failures are reported through `log` and yield `None`.
 pub async fn download_image(
     client:    &wreq::Client,
-    raw_src:   String,
     abs_url:   String,
     max_width: u32,
     times:     &HostTimes,
     sem:       &Arc<Semaphore>,
     log:       LogSink,
 ) -> Option<ProcessedImage> {
-    // Hold the permit for the full download + process cycle.
     let sem_t = std::time::Instant::now();
     let _permit = sem.acquire().await.unwrap();
-    tracing::debug!(kind = "sem_wait", wait_ms = sem_t.elapsed().as_secs_f64() * 1000.0);
+    profile::record_sem_wait(sem_t.elapsed());
 
     let bytes = {
         let _http_span = tracing::info_span!("http_fetch", url = %abs_url).entered();
         match crate::throttle::throttled_get(client, &abs_url, times).await {
             Err(e) => {
                 log.println(&format!("Image fetch error ({}): {}", abs_url, e));
-                let _ = raw_src;
                 return None;
             }
             Ok(resp) => match resp.bytes().await {
                 Err(e) => {
                     log.println(&format!("Image read error ({}): {}", abs_url, e));
-                    let _ = raw_src;
                     return None;
                 }
                 Ok(b) => b,
@@ -245,12 +238,10 @@ pub async fn download_image(
     };
 
     let sha1 = url_sha1(&abs_url);
-    let abs_url_clone = abs_url.clone();
-    let _ = raw_src;
 
     // CPU-intensive work: decode, resize, encode
     tokio::task::spawn_blocking(move || {
-        process_image_bytes(bytes.to_vec(), &abs_url_clone, &sha1, max_width, &log)
+        process_image_bytes(bytes.to_vec(), &abs_url, &sha1, max_width, &log)
     })
     .await
     .ok()
@@ -277,7 +268,7 @@ fn process_image_bytes(
 ) -> Option<ProcessedImage> {
     // Handle SVGs: store as-is without decode/resize
     if is_svg(&bytes, abs_url) {
-        tracing::debug!(kind = "image_fast_path");
+        profile::record_image_path(ImagePath::Fast);
         let filename = format!("images/{}.svg", sha1);
         return Some(ProcessedImage {
             url_sha1:     sha1.to_string(),
@@ -299,7 +290,7 @@ fn process_image_bytes(
         if let Some(ext) = ext_opt {
             if let Ok((w, _h)) = reader.into_dimensions() {
                 if w <= max_width {
-                    tracing::debug!(kind = "image_fast_path");
+                    profile::record_image_path(ImagePath::Fast);
                     return Some(ProcessedImage {
                         url_sha1:     sha1.to_string(),
                         original_url: abs_url.to_string(),
@@ -312,54 +303,52 @@ fn process_image_bytes(
     }
 
     // Slow path: full decode (the image is too wide, or it's webp/gif/ico/etc.)
-    tracing::debug!(kind = "image_slow_path");
+    profile::record_image_path(ImagePath::Slow);
 
-    let (img, has_alpha) = {
+    let decoded = {
         let _span = tracing::info_span!("image_decode").entered();
-        let cpu_t = cpu_time::ThreadTime::now();
-        let img = match image::load_from_memory(&bytes) {
-            Ok(img) => img,
-            Err(e) => {
-                log.println(&format!("Image decode error ({}): {}", abs_url, e));
-                return None;
-            }
-        };
-        let has_alpha = img.color().has_alpha();
-        let img: DynamicImage = if has_alpha { img.into_rgba8().into() } else { img.into_rgb8().into() };
-        let cpu_ms = cpu_t.elapsed().as_secs_f64() * 1000.0;
-        tracing::debug!(kind = "cpu_time", cpu_ms);
-        (img, has_alpha)
+        profile::cpu_timed(|| {
+            image::load_from_memory(&bytes).map(|img| {
+                let has_alpha = img.color().has_alpha();
+                let img: DynamicImage = if has_alpha { img.into_rgba8().into() } else { img.into_rgb8().into() };
+                (img, has_alpha)
+            })
+        })
+    };
+    let (img, has_alpha) = match decoded {
+        Ok(d) => d,
+        Err(e) => {
+            log.println(&format!("Image decode error ({}): {}", abs_url, e));
+            return None;
+        }
     };
 
     // Resize if wider than max_width
     let img = if img.width() > max_width {
         let _span = tracing::info_span!("image_resize").entered();
-        let cpu_t = cpu_time::ThreadTime::now();
-        let new_w = max_width;
         let new_h = ((img.height() as f64 * max_width as f64 / img.width() as f64) as u32).max(1);
-        let resized = img.resize_exact(new_w, new_h, image::imageops::FilterType::Triangle);
-        let cpu_ms = cpu_t.elapsed().as_secs_f64() * 1000.0;
-        tracing::debug!(kind = "cpu_time", cpu_ms);
-        resized
+        profile::cpu_timed(|| img.resize_exact(max_width, new_h, image::imageops::FilterType::Triangle))
     } else {
         img
     };
 
     // Encode
-    let (data, filename) = {
+    let (ext, fmt) = if has_alpha { ("png", ImageFormat::Png) } else { ("jpeg", ImageFormat::Jpeg) };
+    let encoded = {
         let _span = tracing::info_span!("image_encode").entered();
-        let cpu_t = cpu_time::ThreadTime::now();
-        let (ext, fmt) = if has_alpha { ("png", ImageFormat::Png) } else { ("jpeg", ImageFormat::Jpeg) };
-        let filename = format!("images/{}.{}", sha1, ext);
-        let mut buf = Vec::new();
-        if let Err(e) = img.write_to(&mut Cursor::new(&mut buf), fmt) {
+        profile::cpu_timed(|| {
+            let mut buf = Vec::new();
+            img.write_to(&mut Cursor::new(&mut buf), fmt).map(|()| buf)
+        })
+    };
+    let data = match encoded {
+        Ok(buf) => buf,
+        Err(e) => {
             log.println(&format!("Image encode error ({}): {}", abs_url, e));
             return None;
         }
-        let cpu_ms = cpu_t.elapsed().as_secs_f64() * 1000.0;
-        tracing::debug!(kind = "cpu_time", cpu_ms);
-        (buf, filename)
     };
+    let filename = format!("images/{}.{}", sha1, ext);
 
     Some(ProcessedImage {
         url_sha1:     sha1.to_string(),
