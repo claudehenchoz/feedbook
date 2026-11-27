@@ -6,15 +6,9 @@ use regex::Regex;
 use sha1::{Digest, Sha1};
 use tokio::sync::Semaphore;
 use crate::log::LogSink;
+use crate::model::ProcessedImage;
 use crate::profile::{self, ImagePath};
 use crate::throttle::HostTimes;
-
-pub struct ProcessedImage {
-    pub url_sha1:     String,
-    pub original_url: String,
-    pub filename:     String, // e.g. "images/deadbeef....jpeg"
-    pub data:         Vec<u8>,
-}
 
 pub fn url_sha1(url: &str) -> String {
     let mut hasher = Sha1::new();
