@@ -17,7 +17,7 @@ regex = "1"
 rusqlite = { version = "0.39", features = ["bundled"] }
 rbook = "0.7.5"
 dirs = "6"
-chrono = { version = "0.4", features = ["serde"] }
+chrono = "0.4"
 futures = "0.3"
 thiserror = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "ico"] }
@@ -26,10 +26,7 @@ hex = "0.4"
 url = "2"
 ab_glyph = "0.2"
 dom_query = "0.27.0"
-imagequant = "4"
 png = "0.18.1"
-oxipng = { version = "9", default-features = false, features = ["parallel"] }
-bytemuck = "1"
 sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["registry"] }
