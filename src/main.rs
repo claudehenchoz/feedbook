@@ -5,13 +5,13 @@ mod cover;
 mod epub;
 mod error;
 mod feed;
+mod hostname;
 mod images;
 mod log;
 mod profile;
 mod sanitize;
 mod scraper;
 mod throttle;
-mod util;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -49,14 +49,6 @@ fn auto_concurrency() -> Concurrency {
     } else {
         Concurrency { feeds: 3, articles: 4, images: 6 }
     }
-}
-
-/// Returns the hostname of `url` (e.g. `hnrss.org`) for use as a log line prefix.
-fn feed_log_prefix(url: &str) -> String {
-    url::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_owned))
-        .unwrap_or_else(|| url.to_owned())
 }
 
 fn resolve_db_path(cfg: &ResolvedFeedConfig) -> Result<PathBuf, AppError> {
@@ -105,7 +97,7 @@ async fn run_feed(
 ) -> Result<FeedOutcome, AppError> {
     let db_path = resolve_db_path(cfg)?;
     let mut conn = cache::open_db(&db_path)?;
-    let run_log = LogSink::new(feed_log_prefix(&cfg.url)).with_file_opt(log_file.clone());
+    let run_log = LogSink::new(hostname::log_prefix(&cfg.url)).with_file_opt(log_file.clone());
 
     // Per-feed prune (TTL + per-feed cap)
     cache::prune(&conn, &cfg.url)?;
@@ -172,7 +164,7 @@ async fn run_feed(
     // ── Cover template cache check ────────────────────────────────────────────
 
     // Use cfg.name as the cover title if provided, otherwise derive from URL
-    let domain_title = cfg.name.clone().unwrap_or_else(|| util::extract_domain_title(&cfg.url));
+    let domain_title = cfg.name.clone().unwrap_or_else(|| hostname::domain_title(&cfg.url));
 
     // Key covers by feed URL + name only (no date) so the expensive template is
     // reused across runs; only the date/time overlay is re-applied each time.
@@ -593,11 +585,11 @@ async fn main() -> Result<(), AppError> {
             let log_file = log_file.clone();
             async move {
                 let name = cfg.name.clone()
-                    .unwrap_or_else(|| util::extract_domain_title(&cfg.url));
+                    .unwrap_or_else(|| hostname::domain_title(&cfg.url));
                 let outcome = match run_feed(&cfg, &client, log_file, concurrency).await {
                     Ok(o) => Ok(o),
                     Err(e) => {
-                        eprintln!("{}: Error: {e}", feed_log_prefix(&cfg.url));
+                        eprintln!("{}: Error: {e}", hostname::log_prefix(&cfg.url));
                         Err(())
                     }
                 };

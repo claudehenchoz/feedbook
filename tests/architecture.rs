@@ -55,3 +55,29 @@ fn no_unused_dependencies() {
     }
     assert!(unused.is_empty(), "dependencies declared but never used in src/: {unused:?}");
 }
+
+/// ADR-0002: no grab-bag modules. Shared code lives in a module named for its concept.
+#[test]
+fn no_grab_bag_modules() {
+    let banned = ["util", "utils", "helpers", "common", "misc"];
+    let offenders: Vec<String> = sources().into_iter()
+        .map(|(path, _)| path)
+        .filter(|path| {
+            let stem = Path::new(path).file_stem().unwrap().to_string_lossy().to_string();
+            banned.contains(&stem.as_str())
+        })
+        .collect();
+    assert!(offenders.is_empty(), "grab-bag modules: {offenders:?}");
+}
+
+/// ADR-0002: URL → host parsing goes through `hostname.rs`.
+/// cover.rs is allowed because it rebuilds `scheme://host` base URLs for favicon discovery.
+#[test]
+fn host_parsing_only_in_hostname_module() {
+    let allowed = ["src/hostname.rs", "src/cover.rs"];
+    let offenders: Vec<String> = sources().into_iter()
+        .filter(|(path, src)| !allowed.contains(&path.as_str()) && src.contains(".host_str()"))
+        .map(|(path, _)| path)
+        .collect();
+    assert!(offenders.is_empty(), "use crate::hostname instead of .host_str() in: {offenders:?}");
+}
