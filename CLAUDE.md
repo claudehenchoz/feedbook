@@ -5,39 +5,62 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
-# Build
-cargo build
-cargo build --release
-
-# Run
-cargo run -- --url <feed-url> [--limit <n>]
-
-# Check (faster than build, no codegen)
-cargo check
-
-# Test
-cargo test
+cargo build [--release]
+cargo run -- --url <feed-url> [--limit <n>]   # or just `cargo run` with a feedbook.toml
+cargo test                                    # unit tests + tests/architecture.rs rules
+cargo clippy --all-targets -- -D warnings     # must be clean (CI gate)
 ```
+
+On this Windows machine bindgen needs `LIBCLANG_PATH="C:/Program Files/LLVM/bin"`
+(the ESP toolchain's libclang is the wrong architecture).
+
+CI (`.github/workflows/ci.yml`) runs clippy `-D warnings` + `cargo test` on every push/PR;
+the release workflow reuses it. MSRV is `rust-version` in Cargo.toml.
 
 ## Architecture
 
-The pipeline in `main.rs` runs sequentially:
-
 ```
-CLI args → reqwest::Client → SQLite open+prune → fetch feed → filter cached → scrape new → insert DB → load all from DB → build EPUB
+main.rs   composition root: tracing setup → config::plan_run → Http::build_client
+          → cache::prune_expired → run::run_feed per feed (buffer_unordered) → report
+run.rs    per feed: conditional GET (etag/last-modified) → new items → pipeline
+          → cache::store_scraped → load_articles (limit) → fingerprint skip check
+          → embedded images → cover (cached template + date overlay) → EPUB
+pipeline  ArticlePipeline: scrape each item, then that article's images, bounded concurrency
 ```
 
-All DB operations are **synchronous** on the main thread (`rusqlite::Connection` is `!Send`). Async is used only for HTTP: fetching the feed and scraping articles.
+| module | owns |
+|---|---|
+| `config.rs` | TOML schema (external contract, `deny_unknown_fields`), CLI > feed > defaults precedence, `RunPlan` (feeds, db path, concurrency, log/report flags) |
+| `cli.rs` | clap `Args` (external contract) |
+| `feed.rs` | feed fetch + feed-rs parse → `FeedData` / `FeedItem` |
+| `scraper.rs` | article HTML → Readability or CSS selectors → sanitized XHTML `Article` |
+| `sanitize.rs` | ammonia policy, XHTML fixups, pre-Readability `data-*` hygiene |
+| `images.rs` | `ImageRef` (img refs in XHTML, `key()` = SHA-1 of absolute URL), download/resize/encode |
+| `cache.rs` | **all** SQL: schema/migrations, retention (`TTL_SECS`, `MAX_ARTICLES_PER_FEED`), typed reads/writes. `Db` is `!Send` — keep it on the task that opened it |
+| `cover.rs` | favicon discovery, cover template render, date overlay, template validation |
+| `epub.rs` | chapter XHTML, Kobo spans, rbook write, output file naming |
+| `http.rs` | client configuration + per-host throttle (`get_throttled`) |
+| `model.rs` | plain data shared by stages: `Article`, `ProcessedImage` |
+| `log.rs` | user-facing lines (`LogSink`, stdout/stderr + optional `feedbook.log`) |
+| `profile.rs` | `--report-times` tracing layer and its typed event API (`cpu_timed`, `record_*`) |
+| `hostname.rs` | URL → host / apex / display title |
+| `error.rs` | `AppError` |
 
-### Module responsibilities
+### Rules (enforced by `tests/architecture.rs`; rationale in `docs/adr/`)
 
-- **`feed.rs`** — fetches raw feed bytes, parses with `feed-rs`, returns `(title, Vec<FeedItem>)`. `FeedItem` carries URL, title, author, date.
-- **`scraper.rs`** — fetches raw HTML per article via reqwest, runs `dom_smoothie::Readability` parsing in `tokio::task::spawn_blocking` (synchronous, `!Send`), fans out using `buffer_unordered(5)`, prefers dom_smoothie metadata over feed metadata with fallback. Returns `Vec<ScrapedArticle>`.
-- **`cache.rs`** — SQLite schema, open/prune/read/write. Pruning: 500-article per-feed cap + 90-day TTL, run on every startup before any fetching. `load_articles` is the authoritative source for what goes into the EPUB (including limit enforcement).
-- **`epub.rs`** — wraps `epub-builder` with `ZipLibrary` backend. Each article becomes one `.xhtml` chapter. `derive_output_path` slugifies the feed title.
-- **`error.rs`** — single `AppError` enum via `thiserror`.
-- **`cli.rs`** — `clap` derive struct; `--url` (required) and `--limit` (optional).
+- Every `crate::` edge must be declared in `ALLOWED_DEPS`; storage/output depend on `model`, never on producers.
+- SQL/rusqlite only in `cache.rs`; host parsing only in `hostname.rs`; image keys only via `ImageRef::key`.
+- Profiling events only via `profile.rs`; console output only via `LogSink` (main banner and profile table excepted).
+- No grab-bag modules (`util`, `helpers`, …); no unused dependencies; test modules last in a file (clippy).
+
+### Contracts to preserve
+
+CLI flags, TOML keys, SQLite schema (existing caches must open — see `open_db_migrates_legacy_schema`),
+output filenames, `host: message` log lines, fingerprint value (`fingerprint_value_is_stable`),
+`--report-times` span names.
 
 ### Key data flow detail
 
-`--limit` is applied **twice**: once after fetching the feed (to avoid scraping more articles than needed), and once in `load_articles` (SQL `LIMIT`). This means limit applies to the final EPUB, but articles already in the cache from prior unlimited runs are still available.
+`--limit` is applied **twice**: once after fetching the feed (to avoid scraping more articles than needed), and once in `load_articles` (SQL `LIMIT`). The limit applies to the final EPUB, but articles already in the cache from prior unlimited runs are still available.
+
+Refactor history, task pool and pending decisions: `docs/refactor/`.
