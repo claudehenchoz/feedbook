@@ -268,6 +268,107 @@ fn is_svg(bytes: &[u8], url: &str) -> bool {
     prefix_str.contains("<svg") || (prefix_str.contains("<?xml") && prefix_str.contains("<svg"))
 }
 
+fn process_image_bytes(
+    bytes: Vec<u8>,
+    abs_url: &str,
+    sha1: &str,
+    max_width: u32,
+    log: &LogSink,
+) -> Option<ProcessedImage> {
+    // Handle SVGs: store as-is without decode/resize
+    if is_svg(&bytes, abs_url) {
+        tracing::debug!(kind = "image_fast_path");
+        let filename = format!("images/{}.svg", sha1);
+        return Some(ProcessedImage {
+            url_sha1:     sha1.to_string(),
+            original_url: abs_url.to_string(),
+            filename,
+            data: bytes,
+        });
+    }
+
+    // Fast path: read just the header to learn format + dimensions.
+    // For JPEG/PNG already within max_width, ship the original bytes verbatim
+    // — no decode, no resize, no re-encode.
+    if let Ok(reader) = image::ImageReader::new(Cursor::new(&bytes)).with_guessed_format() {
+        let ext_opt = match reader.format() {
+            Some(image::ImageFormat::Jpeg) => Some("jpeg"),
+            Some(image::ImageFormat::Png)  => Some("png"),
+            _ => None,
+        };
+        if let Some(ext) = ext_opt {
+            if let Ok((w, _h)) = reader.into_dimensions() {
+                if w <= max_width {
+                    tracing::debug!(kind = "image_fast_path");
+                    return Some(ProcessedImage {
+                        url_sha1:     sha1.to_string(),
+                        original_url: abs_url.to_string(),
+                        filename:     format!("images/{}.{}", sha1, ext),
+                        data:         bytes,
+                    });
+                }
+            }
+        }
+    }
+
+    // Slow path: full decode (the image is too wide, or it's webp/gif/ico/etc.)
+    tracing::debug!(kind = "image_slow_path");
+
+    let (img, has_alpha) = {
+        let _span = tracing::info_span!("image_decode").entered();
+        let cpu_t = cpu_time::ThreadTime::now();
+        let img = match image::load_from_memory(&bytes) {
+            Ok(img) => img,
+            Err(e) => {
+                log.println(&format!("Image decode error ({}): {}", abs_url, e));
+                return None;
+            }
+        };
+        let has_alpha = img.color().has_alpha();
+        let img: DynamicImage = if has_alpha { img.into_rgba8().into() } else { img.into_rgb8().into() };
+        let cpu_ms = cpu_t.elapsed().as_secs_f64() * 1000.0;
+        tracing::debug!(kind = "cpu_time", cpu_ms);
+        (img, has_alpha)
+    };
+
+    // Resize if wider than max_width
+    let img = if img.width() > max_width {
+        let _span = tracing::info_span!("image_resize").entered();
+        let cpu_t = cpu_time::ThreadTime::now();
+        let new_w = max_width;
+        let new_h = ((img.height() as f64 * max_width as f64 / img.width() as f64) as u32).max(1);
+        let resized = img.resize_exact(new_w, new_h, image::imageops::FilterType::Triangle);
+        let cpu_ms = cpu_t.elapsed().as_secs_f64() * 1000.0;
+        tracing::debug!(kind = "cpu_time", cpu_ms);
+        resized
+    } else {
+        img
+    };
+
+    // Encode
+    let (data, filename) = {
+        let _span = tracing::info_span!("image_encode").entered();
+        let cpu_t = cpu_time::ThreadTime::now();
+        let (ext, fmt) = if has_alpha { ("png", ImageFormat::Png) } else { ("jpeg", ImageFormat::Jpeg) };
+        let filename = format!("images/{}.{}", sha1, ext);
+        let mut buf = Vec::new();
+        if let Err(e) = img.write_to(&mut Cursor::new(&mut buf), fmt) {
+            log.println(&format!("Image encode error ({}): {}", abs_url, e));
+            return None;
+        }
+        let cpu_ms = cpu_t.elapsed().as_secs_f64() * 1000.0;
+        tracing::debug!(kind = "cpu_time", cpu_ms);
+        (buf, filename)
+    };
+
+    Some(ProcessedImage {
+        url_sha1:     sha1.to_string(),
+        original_url: abs_url.to_string(),
+        filename,
+        data,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,105 +529,4 @@ mod tests {
         assert!(result.contains(r#"data-id="12345""#));
         assert!(result.contains(r#"data-count="42""#));
     }
-}
-
-fn process_image_bytes(
-    bytes: Vec<u8>,
-    abs_url: &str,
-    sha1: &str,
-    max_width: u32,
-    log: &LogSink,
-) -> Option<ProcessedImage> {
-    // Handle SVGs: store as-is without decode/resize
-    if is_svg(&bytes, abs_url) {
-        tracing::debug!(kind = "image_fast_path");
-        let filename = format!("images/{}.svg", sha1);
-        return Some(ProcessedImage {
-            url_sha1:     sha1.to_string(),
-            original_url: abs_url.to_string(),
-            filename,
-            data: bytes,
-        });
-    }
-
-    // Fast path: read just the header to learn format + dimensions.
-    // For JPEG/PNG already within max_width, ship the original bytes verbatim
-    // — no decode, no resize, no re-encode.
-    if let Ok(reader) = image::ImageReader::new(Cursor::new(&bytes)).with_guessed_format() {
-        let ext_opt = match reader.format() {
-            Some(image::ImageFormat::Jpeg) => Some("jpeg"),
-            Some(image::ImageFormat::Png)  => Some("png"),
-            _ => None,
-        };
-        if let Some(ext) = ext_opt {
-            if let Ok((w, _h)) = reader.into_dimensions() {
-                if w <= max_width {
-                    tracing::debug!(kind = "image_fast_path");
-                    return Some(ProcessedImage {
-                        url_sha1:     sha1.to_string(),
-                        original_url: abs_url.to_string(),
-                        filename:     format!("images/{}.{}", sha1, ext),
-                        data:         bytes,
-                    });
-                }
-            }
-        }
-    }
-
-    // Slow path: full decode (the image is too wide, or it's webp/gif/ico/etc.)
-    tracing::debug!(kind = "image_slow_path");
-
-    let (img, has_alpha) = {
-        let _span = tracing::info_span!("image_decode").entered();
-        let cpu_t = cpu_time::ThreadTime::now();
-        let img = match image::load_from_memory(&bytes) {
-            Ok(img) => img,
-            Err(e) => {
-                log.println(&format!("Image decode error ({}): {}", abs_url, e));
-                return None;
-            }
-        };
-        let has_alpha = img.color().has_alpha();
-        let img: DynamicImage = if has_alpha { img.into_rgba8().into() } else { img.into_rgb8().into() };
-        let cpu_ms = cpu_t.elapsed().as_secs_f64() * 1000.0;
-        tracing::debug!(kind = "cpu_time", cpu_ms);
-        (img, has_alpha)
-    };
-
-    // Resize if wider than max_width
-    let img = if img.width() > max_width {
-        let _span = tracing::info_span!("image_resize").entered();
-        let cpu_t = cpu_time::ThreadTime::now();
-        let new_w = max_width;
-        let new_h = ((img.height() as f64 * max_width as f64 / img.width() as f64) as u32).max(1);
-        let resized = img.resize_exact(new_w, new_h, image::imageops::FilterType::Triangle);
-        let cpu_ms = cpu_t.elapsed().as_secs_f64() * 1000.0;
-        tracing::debug!(kind = "cpu_time", cpu_ms);
-        resized
-    } else {
-        img
-    };
-
-    // Encode
-    let (data, filename) = {
-        let _span = tracing::info_span!("image_encode").entered();
-        let cpu_t = cpu_time::ThreadTime::now();
-        let (ext, fmt) = if has_alpha { ("png", ImageFormat::Png) } else { ("jpeg", ImageFormat::Jpeg) };
-        let filename = format!("images/{}.{}", sha1, ext);
-        let mut buf = Vec::new();
-        if let Err(e) = img.write_to(&mut Cursor::new(&mut buf), fmt) {
-            log.println(&format!("Image encode error ({}): {}", abs_url, e));
-            return None;
-        }
-        let cpu_ms = cpu_t.elapsed().as_secs_f64() * 1000.0;
-        tracing::debug!(kind = "cpu_time", cpu_ms);
-        (buf, filename)
-    };
-
-    Some(ProcessedImage {
-        url_sha1:     sha1.to_string(),
-        original_url: abs_url.to_string(),
-        filename,
-        data,
-    })
 }

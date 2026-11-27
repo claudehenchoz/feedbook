@@ -159,107 +159,6 @@ async fn try_favicon_from_base(client: &wreq::Client, base: &url::Url) -> Option
 /// "feeds.arstechnica.com" → "arstechnica.com"
 /// "www.bbc.co.uk"         → "bbc.co.uk"
 /// "example.com"           → "example.com"
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::util::extract_domain_title;
-
-    // ── extract_domain_title ──────────────────────────────────────────────────
-
-    #[test]
-    fn extract_domain_title_www_prefix() {
-        assert_eq!(extract_domain_title("https://www.example.com/"), "example");
-    }
-
-    #[test]
-    fn extract_domain_title_subdomain() {
-        assert_eq!(extract_domain_title("https://news.ycombinator.com/"), "ycombinator");
-    }
-
-    #[test]
-    fn extract_domain_title_bare_domain() {
-        assert_eq!(extract_domain_title("https://example.com/some/path"), "example");
-    }
-
-    #[test]
-    fn extract_domain_title_invalid_url_returns_feed() {
-        assert_eq!(extract_domain_title("not-a-url"), "feed");
-    }
-
-    // ── reduce_to_apex ────────────────────────────────────────────────────────
-
-    #[test]
-    fn reduce_to_apex_strips_www() {
-        assert_eq!(reduce_to_apex("www.example.com"), "example.com");
-    }
-
-    #[test]
-    fn reduce_to_apex_multi_part_tld_co_uk() {
-        assert_eq!(reduce_to_apex("www.bbc.co.uk"), "bbc.co.uk");
-    }
-
-    #[test]
-    fn reduce_to_apex_already_apex() {
-        assert_eq!(reduce_to_apex("example.com"), "example.com");
-    }
-
-    // ── looks_like_image ──────────────────────────────────────────────────────
-
-    #[test]
-    fn looks_like_image_png() {
-        let png_magic = [0x89u8, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n', 0, 0, 0, 0];
-        assert!(looks_like_image(&png_magic));
-    }
-
-    #[test]
-    fn looks_like_image_jpeg() {
-        let jpeg_magic = [0xFFu8, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0];
-        assert!(looks_like_image(&jpeg_magic));
-    }
-
-    #[test]
-    fn looks_like_image_html_returns_false() {
-        let html = b"<!DOCTYPE html><html>";
-        assert!(!looks_like_image(html));
-    }
-
-    #[test]
-    fn looks_like_image_too_short_returns_false() {
-        assert!(!looks_like_image(&[0xFF, 0xD8]));
-    }
-
-    // ── cover template + date apply ───────────────────────────────────────────
-
-    #[test]
-    fn generate_cover_template_returns_valid_png() {
-        let result = generate_cover_template("Test Feed", None);
-        assert!(result.is_ok(), "generate_cover_template failed: {:?}", result);
-        let tmpl = result.unwrap();
-        assert_eq!(tmpl.width, W);
-        assert_eq!(tmpl.height, H);
-        assert_eq!(tmpl.rgba.len(), (W * H * 4) as usize);
-    }
-
-    #[test]
-    fn apply_date_to_cover_with_date_succeeds() {
-        let template = generate_cover_template("My Feed", None).unwrap();
-        let date = chrono::DateTime::parse_from_rfc3339("2024-06-15T08:30:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let result = apply_date_to_cover(template, Some(date));
-        assert!(result.is_ok());
-        let bytes = result.unwrap();
-        assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']), "not a PNG");
-    }
-
-    #[test]
-    fn apply_date_to_cover_no_date_roundtrips() {
-        let template = generate_cover_template("Test Feed", None).unwrap();
-        let result = apply_date_to_cover(template, None);
-        assert!(result.is_ok());
-    }
-}
-
 fn reduce_to_apex(host: &str) -> &str {
     const MULTI_PART_TLDS: &[&str] = &[
         ".co.uk", ".co.jp", ".co.kr", ".co.nz", ".co.za",
@@ -308,8 +207,8 @@ fn looks_like_image(bytes: &[u8]) -> bool {
     false
 }
 
-/// Generates the static cover template (title + favicon grid) without any date/time text.
-/// The title is constrained to end before x=800, leaving the top-right corner blank for the date.
+/// Raw RGBA cover canvas without the date overlay. Cached in SQLite so the
+/// expensive favicon grid is rendered once per feed.
 #[derive(Clone, Debug)]
 pub struct CoverTemplate {
     pub width:  u32,
@@ -317,7 +216,8 @@ pub struct CoverTemplate {
     pub rgba:   Vec<u8>,
 }
 
-/// Store the result in the SQLite cover cache keyed by `"{feed_url}|{name}"`.
+/// Generates the static cover template (title + favicon grid) without any date/time text.
+/// The title is constrained to end before x=400, leaving the top-right corner blank for the date.
 pub fn generate_cover_template(
     title: &str,
     favicon_data: Option<&[u8]>,
@@ -631,5 +531,106 @@ fn draw_text(
                 ]));
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::extract_domain_title;
+
+    // ── extract_domain_title ──────────────────────────────────────────────────
+
+    #[test]
+    fn extract_domain_title_www_prefix() {
+        assert_eq!(extract_domain_title("https://www.example.com/"), "example");
+    }
+
+    #[test]
+    fn extract_domain_title_subdomain() {
+        assert_eq!(extract_domain_title("https://news.ycombinator.com/"), "ycombinator");
+    }
+
+    #[test]
+    fn extract_domain_title_bare_domain() {
+        assert_eq!(extract_domain_title("https://example.com/some/path"), "example");
+    }
+
+    #[test]
+    fn extract_domain_title_invalid_url_returns_feed() {
+        assert_eq!(extract_domain_title("not-a-url"), "feed");
+    }
+
+    // ── reduce_to_apex ────────────────────────────────────────────────────────
+
+    #[test]
+    fn reduce_to_apex_strips_www() {
+        assert_eq!(reduce_to_apex("www.example.com"), "example.com");
+    }
+
+    #[test]
+    fn reduce_to_apex_multi_part_tld_co_uk() {
+        assert_eq!(reduce_to_apex("www.bbc.co.uk"), "bbc.co.uk");
+    }
+
+    #[test]
+    fn reduce_to_apex_already_apex() {
+        assert_eq!(reduce_to_apex("example.com"), "example.com");
+    }
+
+    // ── looks_like_image ──────────────────────────────────────────────────────
+
+    #[test]
+    fn looks_like_image_png() {
+        let png_magic = [0x89u8, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n', 0, 0, 0, 0];
+        assert!(looks_like_image(&png_magic));
+    }
+
+    #[test]
+    fn looks_like_image_jpeg() {
+        let jpeg_magic = [0xFFu8, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0];
+        assert!(looks_like_image(&jpeg_magic));
+    }
+
+    #[test]
+    fn looks_like_image_html_returns_false() {
+        let html = b"<!DOCTYPE html><html>";
+        assert!(!looks_like_image(html));
+    }
+
+    #[test]
+    fn looks_like_image_too_short_returns_false() {
+        assert!(!looks_like_image(&[0xFF, 0xD8]));
+    }
+
+    // ── cover template + date apply ───────────────────────────────────────────
+
+    #[test]
+    fn generate_cover_template_returns_valid_png() {
+        let result = generate_cover_template("Test Feed", None);
+        assert!(result.is_ok(), "generate_cover_template failed: {:?}", result);
+        let tmpl = result.unwrap();
+        assert_eq!(tmpl.width, W);
+        assert_eq!(tmpl.height, H);
+        assert_eq!(tmpl.rgba.len(), (W * H * 4) as usize);
+    }
+
+    #[test]
+    fn apply_date_to_cover_with_date_succeeds() {
+        let template = generate_cover_template("My Feed", None).unwrap();
+        let date = chrono::DateTime::parse_from_rfc3339("2024-06-15T08:30:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let result = apply_date_to_cover(template, Some(date));
+        assert!(result.is_ok());
+        let bytes = result.unwrap();
+        assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']), "not a PNG");
+    }
+
+    #[test]
+    fn apply_date_to_cover_no_date_roundtrips() {
+        let template = generate_cover_template("Test Feed", None).unwrap();
+        let result = apply_date_to_cover(template, None);
+        assert!(result.is_ok());
     }
 }
