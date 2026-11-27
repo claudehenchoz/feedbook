@@ -21,7 +21,7 @@ Status: `done` · `pending-decision` (needs owner input; deliberately not done a
 | T15 | data access | Date storage encoding private to cache.rs | done | fcf44d0 |
 | T16 | resilience | Favicon fetch keeps panic isolation (found in review) | done | 757d6a3 |
 | P01 | style | Adopt rustfmt? Codebase is hand-aligned; reformatting everything is an owner decision | pending-decision | — |
-| P02 | behavior | `domain_title` uses the naive 2nd-to-last label: `bbc.co.uk` → "co", `127.0.0.1` → "0". Using `apex()` would fix it but changes cover titles and report names (and, via the cover cache key? no — key uses url+name, so only titles) for such feeds | pending-decision | — |
+| P02 | behavior | `domain_title` uses the naive 2nd-to-last label: `bbc.co.uk` → "co", `127.0.0.1` → "0". Using `apex()` would fix it but changes cover titles and end-of-run report names for such feeds (cache keys are unaffected) | pending-decision | — |
 | P03 | config | Feed option fields are declared 4× (Args, RawDefaults, RawFeed, ResolvedFeedConfig). serde `flatten` is incompatible with `deny_unknown_fields`; unifying needs a declarative macro or the `serde_ignored` crate — readability/dependency trade-off | pending-decision | — |
 | P04 | http | Throttle is per feed; two feeds on one host can still hit it concurrently. A run-wide throttle is more polite but slows such runs | pending-decision | — |
 | P05 | behavior | A template render failure skips the whole feed (`Skipped`) rather than building without a cover. Only reachable on embedded-font load failure; kept as-is | pending-decision | — |
