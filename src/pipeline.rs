@@ -26,8 +26,9 @@ pub struct ArticlePipeline<'a> {
     log:               &'a LogSink,
     concurrency:       Concurrency,
     sanitizer:         Arc<Builder<'static>>,
-    /// Global cap on in-flight image downloads + processing.
-    image_sem:         Semaphore,
+    /// Run-wide cap on concurrent CPU jobs: article extraction and image
+    /// decoding (shared by all feeds).
+    cpu_sem:           &'a Semaphore,
     /// Image keys already cached or claimed by another article in this run.
     seen_images:       Mutex<HashSet<String>>,
     content_selectors: Option<Arc<Vec<String>>>,
@@ -42,6 +43,7 @@ impl<'a> ArticlePipeline<'a> {
         log: &'a LogSink,
         concurrency: Concurrency,
         cached_images: HashSet<String>,
+        cpu_sem: &'a Semaphore,
     ) -> Self {
         Self {
             cfg,
@@ -49,7 +51,7 @@ impl<'a> ArticlePipeline<'a> {
             log,
             concurrency,
             sanitizer:         sanitize::build_sanitizer(),
-            image_sem:         Semaphore::new(concurrency.images),
+            cpu_sem,
             seen_images:       Mutex::new(cached_images),
             content_selectors: cfg.content_selectors.clone().map(Arc::new),
             remove_selectors:  cfg.remove_selectors.clone().map(Arc::new),
@@ -75,7 +77,7 @@ impl<'a> ArticlePipeline<'a> {
     async fn process(&self, item: FeedItem) -> Option<Scraped> {
         let item_url = item.url.clone();
         let article = scraper::scrape_article(
-            &self.http, item, self.sanitizer.clone(), self.log.clone(),
+            &self.http, item, self.sanitizer.clone(), self.cpu_sem, self.log.clone(),
             self.content_selectors.clone(), self.remove_selectors.clone(),
         ).await;
 
@@ -103,7 +105,7 @@ impl<'a> ArticlePipeline<'a> {
         futures::stream::iter(to_download)
             .map(|r| images::download_image(
                 &self.http, r.url, self.cfg.max_image_width,
-                &self.image_sem, self.log.clone(),
+                self.cpu_sem, self.log.clone(),
             ))
             .buffer_unordered(self.concurrency.images)
             .filter_map(|r| async move { r })

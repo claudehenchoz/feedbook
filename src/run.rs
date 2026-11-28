@@ -33,6 +33,7 @@ pub async fn run_feed(
     client: &wreq::Client,
     log: LogSink,
     concurrency: Concurrency,
+    cpu_sem: &tokio::sync::Semaphore,
 ) -> Result<FeedOutcome, AppError> {
     let mut conn = cache::open_db(db_path)?;
     cache::prune_feed(&conn, &cfg.url)?;
@@ -42,10 +43,19 @@ pub async fn run_feed(
 
     // ── Scrape new articles (+ their images) and cache them ──────────────────
     let to_fetch = policy::select_new_items(feed.items, &cache::get_cached_urls(&conn, &cfg.url)?, cfg);
-    let cached_images = if cfg.no_images { HashSet::new() } else { cache::get_cached_image_sha1s(&conn)? };
-    let scraped = ArticlePipeline::new(cfg, client, &log, concurrency, cached_images)
-        .run(to_fetch)
-        .await;
+    // With new articles a rebuild is certain, so the cover (favicon discovery
+    // on a cold cache) is prepared while they download instead of afterwards.
+    let (scraped, early_cover) = if to_fetch.is_empty() {
+        (vec![], None)
+    } else {
+        let cached_images = if cfg.no_images { HashSet::new() } else { cache::get_cached_image_sha1s(&conn)? };
+        let pipeline = ArticlePipeline::new(cfg, client, &log, concurrency, cached_images, cpu_sem);
+        let (scraped, cover) = tokio::join!(
+            pipeline.run(to_fetch),
+            cover_template(&conn, client, cfg, feed.link.as_deref(), &log),
+        );
+        (scraped, Some(cover))
+    };
     {
         let _span = tracing::info_span!("db_inserts").entered();
         cache::store_scraped(&mut conn, &cfg.url, &scraped)?;
@@ -75,7 +85,11 @@ pub async fn run_feed(
     // ── Assemble and write ───────────────────────────────────────────────────
     let epub_images = load_epub_images(&conn, cfg, &articles)?;
 
-    let Some(template) = cover_template(&conn, client, cfg, feed.link.as_deref(), &log).await? else {
+    let template = match early_cover {
+        Some(cover) => cover?,
+        None => cover_template(&conn, client, cfg, feed.link.as_deref(), &log).await?,
+    };
+    let Some(template) = template else {
         return Ok(FeedOutcome::Skipped);
     };
     let cover_png = apply_cover_date(template, feed.date).await;
