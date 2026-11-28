@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use tracing::Instrument as _;
 use ammonia::Builder;
+use tokio::sync::Semaphore;
 use chrono::{DateTime, Utc};
 use dom_query::Document;
 use dom_smoothie::Readability;
@@ -20,10 +21,14 @@ fn parse_date(s: &str) -> Option<DateTime<Utc>> {
     None
 }
 
+/// Fetches and extracts one article. Extraction and sanitizing run on the
+/// blocking pool under a `cpu_sem` permit, so they neither stall the task that
+/// drives the network nor pile up more parsed pages than there are cores.
 pub async fn scrape_article(
     http: &Http,
     item: FeedItem,
     sanitizer: Arc<Builder<'static>>,
+    cpu_sem: &Semaphore,
     log: LogSink,
     content_selectors: Option<Arc<Vec<String>>>,
     remove_selectors: Option<Arc<Vec<String>>>,
@@ -42,12 +47,14 @@ pub async fn scrape_article(
         None => return None,
     };
 
-    if let Some(content_sels) = content_selectors {
+    let _permit = cpu_sem.acquire().await.expect("cpu semaphore is never closed");
+
+    let html = if let Some(content_sels) = content_selectors {
         let remove_sels = remove_selectors;
-        let html_copy = html.clone();
-        let custom_html = tokio::task::spawn_blocking(move || {
-            let html = crate::sanitize::sanitize_data_attrs(&html_copy);
-            let doc = Document::from(html.as_str());
+        let sanitizer = sanitizer.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            let cleaned = crate::sanitize::sanitize_data_attrs(&html);
+            let doc = Document::from(cleaned.as_str());
             if let Some(rm) = remove_sels {
                 for sel in rm.iter() {
                     doc.select(sel).remove();
@@ -60,24 +67,31 @@ pub async fn scrape_article(
                     extracted.push('\n');
                 }
             }
-            extracted
+            if extracted.is_empty() {
+                // Nothing matched: hand the page back for Readability.
+                return Err(html);
+            }
+            let _span = tracing::info_span!("sanitize_html").entered();
+            Ok(sanitize_html(&sanitizer, &extracted))
         })
-        .await
-        .unwrap_or_default();
+        .await;
 
-        if !custom_html.is_empty() {
-            return Some(Article {
-                url:    item.url,
-                title:  item.title,
-                author: item.author,
-                date:   item.date,
-                html:   Some({
-                    let _s = tracing::info_span!("sanitize_html").entered();
-                    sanitize_html(&sanitizer, &custom_html)
-                }),
-            });
+        match outcome {
+            Ok(Ok(sanitized)) => {
+                return Some(Article {
+                    url:    item.url,
+                    title:  item.title,
+                    author: item.author,
+                    date:   item.date,
+                    html:   Some(sanitized),
+                });
+            }
+            Ok(Err(html)) => html,
+            Err(_) => String::new(), // JoinError: Readability below fails on the empty page
         }
-    }
+    } else {
+        html
+    };
 
     let url_str = item.url.clone();
 
@@ -85,12 +99,18 @@ pub async fn scrape_article(
     // the blocking thread before returning across the thread boundary.
     let readability_span = tracing::info_span!("readability");
     let parse_result = tokio::task::spawn_blocking(move || {
-        let _enter = readability_span.enter();
-        crate::profile::cpu_timed(|| {
-            let html = crate::sanitize::sanitize_data_attrs(&html);
-            Readability::new(html, Some(&url_str), None)
-                .and_then(|mut r| r.parse())
-                .map(|a| (a.title, a.byline, a.published_time, a.content.to_string()))
+        let extracted = {
+            let _enter = readability_span.enter();
+            crate::profile::cpu_timed(|| {
+                let html = crate::sanitize::sanitize_data_attrs(&html);
+                Readability::new(html, Some(&url_str), None)
+                    .and_then(|mut r| r.parse())
+                    .map(|a| (a.title, a.byline, a.published_time, a.content.to_string()))
+            })
+        };
+        extracted.map(|(title, byline, published_time, content)| {
+            let _span = tracing::info_span!("sanitize_html").entered();
+            (title, byline, published_time, sanitize_html(&sanitizer, &content))
         })
     })
     .await
@@ -105,10 +125,7 @@ pub async fn scrape_article(
             title: Some(title).filter(|t| !t.is_empty()).or(item.title),
             author: byline.or(item.author),
             date: published_time.as_deref().and_then(parse_date).or(item.date),
-            html: Some({
-                let _s = tracing::info_span!("sanitize_html").entered();
-                sanitize_html(&sanitizer, &content)
-            }),
+            html: Some(content),
         },
         None => {
             log.println(&format!(
@@ -173,7 +190,7 @@ mod tests {
             date: None,
         };
         let result = scrape_article(
-            &http, item, sanitizer,
+            &http, item, sanitizer, &Semaphore::new(1),
             LogSink::new("", None), None, None,
         ).await;
         assert!(result.is_some(), "URL should be cached even on HTTP error status");
@@ -208,7 +225,7 @@ mod tests {
             date: None,
         };
         let result = scrape_article(
-            &http, item, sanitizer,
+            &http, item, sanitizer, &Semaphore::new(1),
             LogSink::new("", None), None, None,
         ).await;
         // Should return Some regardless of whether readability extraction succeeded —

@@ -12,6 +12,7 @@ cargo test <name_substring>                   # single test, e.g. `cargo test fi
 cargo test --test architecture                # only the architecture rules
 cargo clippy --all-targets -- -D warnings     # must be clean (CI gate)
 CROSS_CONTAINER_ENGINE=podman cross test --target armv7-unknown-linux-musleabihf   # Kobo/Kindle ABI, under qemu
+CONCURRENCY="4 4 2" scripts/bench-kobo.sh <label>   # cold/unchanged/warm timings, armv7 under qemu, 1 CPU (ADR-0012)
 ```
 
 On this Windows machine bindgen needs `LIBCLANG_PATH="C:/Program Files/LLVM/bin"`
@@ -48,11 +49,11 @@ pipeline  ArticlePipeline: scrape each item, then that article's images, bounded
 | `feed.rs` | feed fetch + feed-rs parse → `FeedData` / `FeedItem` |
 | `scraper.rs` | article HTML → Readability or CSS selectors → sanitized XHTML `Article` |
 | `sanitize.rs` | ammonia policy, XHTML fixups, pre-Readability `data-*` hygiene |
-| `images.rs` | `ImageRef` (img refs in XHTML, `key()` = SHA-1 of absolute URL), download/resize/encode |
+| `images.rs` | `ImageRef` (img refs in XHTML, `key()` = SHA-1 of absolute URL), download/resize/encode, size limits, integer downscale |
 | `cache.rs` | **all** SQL: schema/migrations, retention (`TTL_SECS`, `MAX_ARTICLES_PER_FEED`), typed reads/writes. `Db` is `!Send` — keep it on the task that opened it |
 | `cover.rs` | favicon discovery, cover template render, date overlay, template validation |
 | `epub.rs` | chapter XHTML, Kobo spans, rbook write |
-| `http.rs` | client configuration + per-host throttle (`get_throttled`) |
+| `http.rs` | client configuration, per-host page throttle (`get_throttled`), per-host capped image downloads (`download_capped`) |
 | `policy.rs` | business rules, no I/O: which items to scrape, rebuild decision, fingerprint, output naming |
 | `model.rs` | plain data shared by stages: `FeedItem`, `Article`, `ProcessedImage` |
 | `log.rs` | user-facing lines (`LogSink`, stdout/stderr + optional `feedbook.log`) |

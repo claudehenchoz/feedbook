@@ -99,6 +99,12 @@ async fn main() -> Result<(), AppError> {
 
     cache::prune_expired(&cache::open_db(&plan.db_path)?)?;
 
+    // Article extraction and image decoding are CPU-bound and memory-hungry:
+    // one such job per core, run-wide, however many downloads are in flight.
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let cpu_sem = tokio::sync::Semaphore::new(cores);
+    let cpu_sem = &cpu_sem;
+
     let db_path = plan.db_path.as_path();
     let outcomes: Vec<(String, Result<FeedOutcome, ()>)> = futures::stream::iter(plan.feeds)
         .map(|cfg| {
@@ -107,7 +113,7 @@ async fn main() -> Result<(), AppError> {
             async move {
                 let name = cfg.display_name();
                 let feed_log = LogSink::new(hostname::log_prefix(&cfg.url), log_file);
-                let outcome = match run::run_feed(&cfg, db_path, &client, feed_log.clone(), concurrency).await {
+                let outcome = match run::run_feed(&cfg, db_path, &client, feed_log.clone(), concurrency, cpu_sem).await {
                     Ok(o) => Ok(o),
                     Err(e) => {
                         feed_log.eprintln(&format!("Error: {e}"));

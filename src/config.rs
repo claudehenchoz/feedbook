@@ -110,7 +110,10 @@ pub struct Concurrency {
 
 impl Concurrency {
     /// Defaults picked from available memory and CPU cores (e-readers have
-    /// very little RAM), then overridden by any `[concurrency]` keys.
+    /// very little RAM), then overridden by any `[concurrency]` keys. These
+    /// bound downloads in flight; the memory-heavy work (parsing, decoding) is
+    /// limited separately to one job per core, so even the smallest tier can
+    /// keep several slow connections busy.
     fn detect(overrides: Option<&RawConcurrency>) -> Self {
         // If memory can't be read, assume the constrained case (e-readers).
         let avail_mb = sysinfo::System::new()
@@ -122,13 +125,13 @@ impl Concurrency {
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
 
         let mut c = if avail_mb < 300 {
-            Concurrency { feeds: 2, articles: 2, images: 2 }
+            Concurrency { feeds: 4, articles: 4, images: 2 }
         } else if avail_mb < 800 {
-            Concurrency { feeds: 3, articles: 3, images: 4 }
+            Concurrency { feeds: 4, articles: 4, images: 4 }
         } else if cores >= 4 {
             Concurrency { feeds: 5, articles: 5, images: 8 }
         } else {
-            Concurrency { feeds: 3, articles: 4, images: 6 }
+            Concurrency { feeds: 4, articles: 4, images: 6 }
         };
         if let Some(o) = overrides {
             if let Some(f) = o.feeds    { c.feeds    = f; }
