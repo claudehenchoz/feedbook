@@ -112,9 +112,13 @@ impl Concurrency {
     /// Defaults picked from available memory and CPU cores (e-readers have
     /// very little RAM), then overridden by any `[concurrency]` keys.
     fn detect(overrides: Option<&RawConcurrency>) -> Self {
-        let mut sys = sysinfo::System::new();
-        sys.refresh_memory();
-        let avail_mb = sys.available_memory() / 1024 / 1024;
+        // If memory can't be read, assume the constrained case (e-readers).
+        let avail_mb = sysinfo::System::new()
+            .map(|mut sys| {
+                sys.refresh_memory();
+                sys.available_memory() / 1024 / 1024
+            })
+            .unwrap_or(0);
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
 
         let mut c = if avail_mb < 300 {
@@ -262,10 +266,10 @@ fn load_config(cli_config_path: Option<&str>) -> Result<Option<(RawConfig, PathB
 fn config_search_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
 
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            paths.push(dir.join("feedbook.toml"));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        paths.push(dir.join("feedbook.toml"));
     }
 
     if let Ok(cwd) = std::env::current_dir() {

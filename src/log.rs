@@ -61,11 +61,11 @@ impl LogSink {
     }
 
     fn mirror(&self, line: &str) {
-        if let Some(f) = &self.file {
-            if let Ok(mut f) = f.lock() {
-                let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-                let _ = writeln!(f, "[{ts}] {line}");
-            }
+        if let Some(f) = &self.file
+            && let Ok(mut f) = f.lock()
+        {
+            let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+            let _ = writeln!(f, "[{ts}] {line}");
         }
     }
 }
