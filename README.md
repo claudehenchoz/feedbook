@@ -187,7 +187,7 @@ hnrss.org: Written: hacker-news-newest.epub
 
 ## Building from source
 
-Requires Rust 1.95 or later (2024 edition) — install via [rustup](https://rustup.rs).
+Requires Rust 1.98 or later (2024 edition) — install via [rustup](https://rustup.rs).
 
 ```bash
 git clone <repo>
