@@ -9,13 +9,18 @@ cargo build [--release]
 cargo run -- --url <feed-url> [--limit <n>]   # or just `cargo run` with a feedbook.toml
 cargo test                                    # unit tests + tests/architecture.rs rules
 cargo clippy --all-targets -- -D warnings     # must be clean (CI gate)
+CROSS_CONTAINER_ENGINE=podman cross test --target armv7-unknown-linux-musleabihf   # Kobo/Kindle ABI, under qemu
 ```
 
 On this Windows machine bindgen needs `LIBCLANG_PATH="C:/Program Files/LLVM/bin"`
 (the ESP toolchain's libclang is the wrong architecture).
 
-CI (`.github/workflows/ci.yml`) runs clippy `-D warnings` + `cargo test` on every push/PR;
-the release workflow reuses it. MSRV is `rust-version` in Cargo.toml.
+CI (`.github/workflows/ci.yml`) runs clippy `-D warnings` + `cargo test`, and `cross test` for
+armv7 musl, on every push/PR; the release workflow reuses it. MSRV is `rust-version` in Cargo.toml.
+
+armv7 musl builds with `--cfg libc_unstable_musl_v1_2` (`.cargo/config.toml`) so `libc::time_t`
+is 64-bit like the real musl ABI; btls (wreq's TLS backend) fails to compile otherwise. There are
+no vendored crate patches — don't add one for this class of issue.
 
 ## Architecture
 
