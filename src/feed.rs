@@ -71,14 +71,16 @@ pub async fn fetch_feed(
             Some(FeedItem {
                 url,
                 title: entry.title.map(|t| t.content),
-                author: entry.authors.into_iter().next().map(|a| a.name),
-                date: entry.published.or(entry.updated).map(|dt| dt.with_timezone(&Utc)),
+                author: entry.authors.into_iter().next().and_then(|a| a.name),
+                date: entry.published.or(entry.updated)
+                    .and_then(|dt| utc_from_nanos(dt.timestamp().as_nanosecond())),
             })
         })
         .collect();
 
     // Prefer feed-level date; fall back to the most recent article date.
     let feed_date = feed.published.or(feed.updated)
+        .and_then(|dt| utc_from_nanos(dt.timestamp().as_nanosecond()))
         .or_else(|| items.iter().filter_map(|i| i.date).max());
 
     Ok(FetchOutcome {
@@ -88,10 +90,50 @@ pub async fn fetch_feed(
     })
 }
 
+/// feed-rs reports instants as jiff values; the rest of feedbook uses chrono.
+/// Converts via total nanoseconds since the epoch (Euclidean split, so pre-1970
+/// instants keep a non-negative sub-second part).
+fn utc_from_nanos(nanos: i128) -> Option<DateTime<Utc>> {
+    let secs = i64::try_from(nanos.div_euclid(1_000_000_000)).ok()?;
+    let sub = u32::try_from(nanos.rem_euclid(1_000_000_000)).ok()?;
+    DateTime::from_timestamp(secs, sub)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use httpmock::prelude::*;
+
+    #[test]
+    fn utc_from_nanos_round_trips() {
+        let dt = DateTime::parse_from_rfc3339("2024-01-15T12:00:00.250Z").unwrap().with_timezone(&Utc);
+        let nanos = i128::from(dt.timestamp()) * 1_000_000_000 + i128::from(dt.timestamp_subsec_nanos());
+        assert_eq!(utc_from_nanos(nanos), Some(dt));
+    }
+
+    #[test]
+    fn utc_from_nanos_handles_pre_epoch() {
+        // 1969-12-31T23:59:59.5Z
+        let dt = utc_from_nanos(-500_000_000).unwrap();
+        assert_eq!(dt.to_rfc3339(), "1969-12-31T23:59:59.500+00:00");
+    }
+
+    /// Regression for the feed-rs 3 (jiff) migration: timezone offsets in feeds
+    /// must still normalize to the same UTC instant.
+    #[tokio::test]
+    async fn feed_dates_normalize_to_utc() {
+        let rss = r#"<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>
+<item><link>https://example.com/a</link><pubDate>Mon, 15 Jan 2024 14:00:00 +0200</pubDate></item>
+</channel></rss>"#;
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/tz.xml");
+            then.status(200).body(rss);
+        });
+        let data = fetch_feed(&wreq::Client::new(), &server.url("/tz.xml"), None, None).await.unwrap().feed.unwrap();
+        assert_eq!(data.items[0].date.unwrap().to_rfc3339(), "2024-01-15T12:00:00+00:00");
+        assert_eq!(data.date, data.items[0].date, "feed date falls back to newest item");
+    }
 
     const RSS_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">

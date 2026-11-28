@@ -31,18 +31,16 @@ pub async fn fetch_favicon(client: &wreq::Client, feed_url: &str, feed_link: Opt
     // Attempt 0: use the feed's channel/link element (the publication site).
     // This is the most reliable source when the feed is hosted on a different domain,
     // e.g. feeds.feedburner.com serving content from arstechnica.com.
-    if let Some(link) = feed_link {
-        if let Ok(parsed_link) = url::Url::parse(link) {
-            if let Some(link_host) = parsed_link.host_str() {
-                // Skip if it's the same host we'll try anyway in attempt 1.
-                if link_host != original_host {
-                    if let Ok(base0) = url::Url::parse(&format!("{}://{}", parsed_link.scheme(), link_host)) {
-                        if let Some(bytes) = try_favicon_from_base(client, &base0).await {
-                            return Some(bytes);
-                        }
-                    }
-                }
-            }
+    if let Some(link) = feed_link
+        && let Ok(parsed_link) = url::Url::parse(link)
+        && let Some(link_host) = parsed_link.host_str()
+    {
+        // Skip if it's the same host we'll try anyway in attempt 1.
+        if link_host != original_host
+            && let Ok(base0) = url::Url::parse(&format!("{}://{}", parsed_link.scheme(), link_host))
+            && let Some(bytes) = try_favicon_from_base(client, &base0).await
+        {
+            return Some(bytes);
         }
     }
 
@@ -58,12 +56,11 @@ pub async fn fetch_favicon(client: &wreq::Client, feed_url: &str, feed_link: Opt
     // "feeds.arstechnica.com" → "arstechnica.com"
     // "www.bbc.co.uk"         → "bbc.co.uk"
     let apex_host = crate::hostname::apex(original_host);
-    if apex_host != original_host {
-        if let Ok(base2) = url::Url::parse(&format!("{}://{}", scheme, apex_host)) {
-            if let Some(bytes) = try_favicon_from_base(client, &base2).await {
-                return Some(bytes);
-            }
-        }
+    if apex_host != original_host
+        && let Ok(base2) = url::Url::parse(&format!("{}://{}", scheme, apex_host))
+        && let Some(bytes) = try_favicon_from_base(client, &base2).await
+    {
+        return Some(bytes);
     }
 
     None
@@ -78,36 +75,35 @@ async fn try_favicon_from_base(client: &wreq::Client, base: &url::Url) -> Option
     let mut candidates: Vec<(u32, url::Url)> = Vec::new();
 
     // Fetch homepage HTML (best-effort)
-    if let Ok(resp) = client.get(base.as_str()).send().await {
-        if resp.status().is_success() {
-            if let Ok(body) = resp.text().await {
-                let doc = Document::from(body.as_str());
+    if let Ok(resp) = client.get(base.as_str()).send().await
+        && resp.status().is_success()
+        && let Ok(body) = resp.text().await
+    {
+        let doc = Document::from(body.as_str());
 
-                let selectors: &[(&str, u32)] = &[
-                    ("link[rel='apple-touch-icon']", 180),
-                    ("link[rel='apple-touch-icon-precomposed']", 180),
-                    ("link[rel='icon']", 32),
-                    ("link[rel='shortcut icon']", 16),
-                ];
+        let selectors: &[(&str, u32)] = &[
+            ("link[rel='apple-touch-icon']", 180),
+            ("link[rel='apple-touch-icon-precomposed']", 180),
+            ("link[rel='icon']", 32),
+            ("link[rel='shortcut icon']", 16),
+        ];
 
-                for (sel, default_size) in selectors {
-                    for node in doc.select(sel).iter() {
-                        let href = node.attr("href").unwrap_or_default();
-                        if href.is_empty() {
-                            continue;
-                        }
-                        let abs = match base.join(&href) {
-                            Ok(u) if u.scheme() == "http" || u.scheme() == "https" => u,
-                            _ => continue,
-                        };
-                        let size = node
-                            .attr("sizes")
-                            .and_then(|s| s.split(['x', 'X']).next().map(|n| n.to_string()))
-                            .and_then(|n| n.trim().parse::<u32>().ok())
-                            .unwrap_or(*default_size);
-                        candidates.push((size, abs));
-                    }
+        for (sel, default_size) in selectors {
+            for node in doc.select(sel).iter() {
+                let href = node.attr("href").unwrap_or_default();
+                if href.is_empty() {
+                    continue;
                 }
+                let abs = match base.join(&href) {
+                    Ok(u) if u.scheme() == "http" || u.scheme() == "https" => u,
+                    _ => continue,
+                };
+                let size = node
+                    .attr("sizes")
+                    .and_then(|s| s.split(['x', 'X']).next().map(|n| n.to_string()))
+                    .and_then(|n| n.trim().parse::<u32>().ok())
+                    .unwrap_or(*default_size);
+                candidates.push((size, abs));
             }
         }
     }
@@ -242,13 +238,12 @@ pub fn generate_cover_template(
     let min_start_y     = title_bottom_y + 30.0;
     let pattern_start_y = (H as f32 - margin_bottom - grid_total_h).max(min_start_y) as u32;
 
-    if cell_size > 0 {
-        if let Some(fav_bytes) = favicon_data {
-            if let Some(fav_rgba) = decode_and_resize_favicon(fav_bytes, cell_size, cell_size) {
-                draw_favicon_pattern(&mut img, &fav_rgba, cell_size, cell_size,
-                                     pattern_start_y, margin_x as u32);
-            }
-        }
+    if cell_size > 0
+        && let Some(fav_bytes) = favicon_data
+        && let Some(fav_rgba) = decode_and_resize_favicon(fav_bytes, cell_size, cell_size)
+    {
+        draw_favicon_pattern(&mut img, &fav_rgba, cell_size, cell_size,
+                             pattern_start_y, margin_x as u32);
     }
 
     Ok(CoverTemplate { width: img.width(), height: img.height(), rgba: img.into_raw() })

@@ -252,18 +252,17 @@ fn process_image_bytes(
             Some(image::ImageFormat::Png)  => Some("png"),
             _ => None,
         };
-        if let Some(ext) = ext_opt {
-            if let Ok((w, _h)) = reader.into_dimensions() {
-                if w <= max_width {
-                    profile::record_image_path(ImagePath::Fast);
-                    return Some(ProcessedImage {
-                        url_sha1:     sha1.to_string(),
-                        original_url: abs_url.to_string(),
-                        filename:     format!("images/{}.{}", sha1, ext),
-                        data:         bytes,
-                    });
-                }
-            }
+        if let Some(ext) = ext_opt
+            && let Ok((w, _h)) = reader.into_dimensions()
+            && w <= max_width
+        {
+            profile::record_image_path(ImagePath::Fast);
+            return Some(ProcessedImage {
+                url_sha1:     sha1.to_string(),
+                original_url: abs_url.to_string(),
+                filename:     format!("images/{}.{}", sha1, ext),
+                data:         bytes,
+            });
         }
     }
 
