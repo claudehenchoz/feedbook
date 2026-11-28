@@ -17,11 +17,44 @@ const KIND_IMAGE_SLOW_PATH: &str = "image_slow_path";
 /// Runs `f` and attributes its thread CPU time to the current span
 /// (reported as CPU% in `--report-times`).
 pub fn cpu_timed<T>(f: impl FnOnce() -> T) -> T {
-    let start = cpu_time::ThreadTime::now();
+    let start = thread_cpu_time();
     let result = f();
-    let cpu_ms = start.elapsed().as_secs_f64() * 1000.0;
-    tracing::debug!(kind = KIND_CPU_TIME, cpu_ms);
+    if let (Some(start), Some(end)) = (start, thread_cpu_time()) {
+        let cpu_ms = end.saturating_sub(start).as_secs_f64() * 1000.0;
+        tracing::debug!(kind = KIND_CPU_TIME, cpu_ms);
+    }
     result
+}
+
+/// CPU time consumed so far by the calling thread, or `None` if the OS
+/// can't report it (the span then simply has no CPU figure).
+#[cfg(unix)]
+fn thread_cpu_time() -> Option<Duration> {
+    // Zero-initialized rather than a struct literal: on 32-bit musl with a
+    // 64-bit time_t, `timespec` has private padding fields.
+    let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: `ts` is a valid, writable timespec for the duration of the call.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    (rc == 0).then(|| Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
+}
+
+#[cfg(windows)]
+fn thread_cpu_time() -> Option<Duration> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let zero = || FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut created, mut exited, mut kernel, mut user) = (zero(), zero(), zero(), zero());
+    // SAFETY: GetCurrentThread returns a pseudo-handle valid for this thread;
+    // all out-pointers reference live, writable FILETIMEs.
+    let ok = unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) };
+    // FILETIME counts 100 ns intervals; CPU time = kernel + user.
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    (ok != 0).then(|| Duration::from_nanos((ticks(kernel) + ticks(user)) * 100))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn thread_cpu_time() -> Option<Duration> {
+    None
 }
 
 /// Time spent waiting for an image-download permit.
