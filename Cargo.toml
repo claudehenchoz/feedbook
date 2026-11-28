@@ -32,7 +32,13 @@ sysinfo = { version = "0.40.4", default-features = false, features = ["system"] 
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["registry"] }
 tracing-chrome = "0.7.2"
-cpu-time = "1.0"
+
+# Thread CPU time for --report-times (profile.rs).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [dev-dependencies]
 httpmock = "0.9"

@@ -179,7 +179,9 @@ fn no_unused_dependencies() {
     for line in manifest.lines() {
         let line = line.trim();
         if line.starts_with('[') {
-            in_deps = line == "[dependencies]";
+            // Plain and target-specific runtime dependencies (not dev/build).
+            in_deps = line == "[dependencies]"
+                || (line.starts_with("[target.") && line.ends_with(".dependencies]"));
             continue;
         }
         if !in_deps || line.is_empty() || line.starts_with('#') {
@@ -225,7 +227,7 @@ fn host_parsing_only_in_hostname_module() {
 fn profiling_events_only_via_profile_module() {
     let offenders: Vec<String> = sources().into_iter()
         .filter(|(path, src)| {
-            path != "src/profile.rs" && (src.contains("kind = \"") || src.contains("cpu_time::"))
+            path != "src/profile.rs" && (src.contains("kind = \"") || src.contains("CLOCK_THREAD_CPUTIME_ID") || src.contains("GetThreadTimes"))
         })
         .map(|(path, _)| path)
         .collect();

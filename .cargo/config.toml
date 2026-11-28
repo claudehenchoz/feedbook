@@ -2,4 +2,10 @@
 rustflags = [
     "-C", "target-cpu=cortex-a9",
     "-C", "target-feature=+neon,+vfp3,+d32,+thumb2",
+    # musl >= 1.2 (shipped by Rust's musl targets and the cross images) has a
+    # 64-bit time_t on 32-bit ARM, but the libc crate defaults to the old 32-bit
+    # one. btls (wreq's TLS backend) mixes libc::time_t with bindgen's time_t,
+    # which does not compile unless libc matches the real ABI. Remove once libc
+    # makes this the default.
+    "--cfg", "libc_unstable_musl_v1_2",
 ]
