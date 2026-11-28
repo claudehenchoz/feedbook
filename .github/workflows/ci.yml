@@ -22,3 +22,18 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Tests (unit + architecture rules in tests/architecture.rs)
         run: cargo test --locked
+
+  # Kobo / older Kindles. 32-bit ARM musl is where C-binding ABI mismatches
+  # (e.g. musl's 64-bit time_t vs. the libc crate) show up; catching them here
+  # instead of at release-tag time. Tests run under qemu inside the cross image.
+  armv7-musl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+      - name: Build and test (armv7-unknown-linux-musleabihf, qemu)
+        run: cross test --locked --target armv7-unknown-linux-musleabihf
