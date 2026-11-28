@@ -3,9 +3,12 @@
 # 1. Show a toast that it started (1000 = 1 second)
 qndb -m mwcToast 1000 "Feedbook is downloading articles..."
 
-# 2. Run feedbook and capture its output and exit status.
-REPORT=$(/mnt/onboard/.adds/feedbook/feedbook | tail -1)
+# 2. Run feedbook and capture its output and exit status. The status is read
+# before the output goes through `tail`: after a pipeline, $? is the status of
+# its last command, not feedbook's (and this shell may not have `pipefail`).
+OUTPUT=$(/mnt/onboard/.adds/feedbook/feedbook)
 EXIT=$?
+REPORT=$(printf '%s\n' "$OUTPUT" | tail -1)
 
 # 3. Check if successful
 if [ $EXIT -eq 0 ]; then
