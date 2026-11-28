@@ -22,11 +22,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       
-      # Use pre-compiled binaries instead of compiling `cross` from source
+      # cross from git: the 0.2.5 release's images ship musl 1.1 headers (32-bit time_t),
+      # which breaks btls on armv7 (see .cargo/config.toml). Bump the rev deliberately.
       - name: Install cross
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cross
+        run: cargo install cross --locked --git https://github.com/cross-rs/cross --rev f86fd03bb70b4c6802847c18087e21391498b0b4
 
       - name: Build feedbook (armv7 musleabihf)
         run: cross build --release --target armv7-unknown-linux-musleabihf
@@ -72,10 +71,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # cross from git: the 0.2.5 release's images ship musl 1.1 headers (32-bit time_t),
+      # which breaks btls on armv7 (see .cargo/config.toml). Bump the rev deliberately.
       - name: Install cross
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cross
+        run: cargo install cross --locked --git https://github.com/cross-rs/cross --rev f86fd03bb70b4c6802847c18087e21391498b0b4
       - name: Build feedbook for Kindle (aarch64 musl)
         run: cross build --release --target aarch64-unknown-linux-musl
       - name: Assemble install kit
@@ -168,10 +167,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # cross from git: the 0.2.5 release's images ship musl 1.1 headers (32-bit time_t),
+      # which breaks btls on armv7 (see .cargo/config.toml). Bump the rev deliberately.
       - name: Install cross
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cross
+        run: cargo install cross --locked --git https://github.com/cross-rs/cross --rev f86fd03bb70b4c6802847c18087e21391498b0b4
       - name: Build feedbook for Linux (musl)
         run: cross build --release --target x86_64-unknown-linux-musl
       - name: Assemble install kit
