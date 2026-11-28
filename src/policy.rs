@@ -53,6 +53,10 @@ pub fn compute_fingerprint(feed_title: &str, articles: &[Article], cfg: &Resolve
     h.update(format!("max_image_width={}\n", cfg.max_image_width).as_bytes());
     h.update(format!("content_selectors={:?}\n", cfg.content_selectors).as_bytes());
     h.update(format!("remove_selectors={:?}\n", cfg.remove_selectors).as_bytes());
+    // Only hashed when on, so fingerprints of existing outputs stay valid.
+    if cfg.feed_content {
+        h.update(b"feed_content=true\n");
+    }
     hex::encode(h.finalize())
 }
 
@@ -92,6 +96,7 @@ mod tests {
             outfolder: None,
             content_selectors: None,
             remove_selectors: None,
+            feed_content: false,
             report_times: false,
         }
     }
@@ -141,6 +146,15 @@ mod tests {
         assert_eq!(compute_fingerprint("My Feed", &articles, &make_cfg()), FINGERPRINT_GOLDEN);
     }
 
+    #[test]
+    fn fingerprint_changes_with_feed_content() {
+        let articles = vec![make_article("https://example.com/a")];
+        let mut cfg = make_cfg();
+        let off = compute_fingerprint("My Feed", &articles, &cfg);
+        cfg.feed_content = true;
+        assert_ne!(off, compute_fingerprint("My Feed", &articles, &cfg));
+    }
+
     const FINGERPRINT_GOLDEN: &str = "3bb7c45ef0a22d34ecd8fe84820bdaf1a393cabf";
 
     #[test]
@@ -182,7 +196,7 @@ mod tests {
     }
 
     fn item(url: &str) -> FeedItem {
-        FeedItem { url: url.to_string(), title: None, author: None, date: None }
+        FeedItem { url: url.to_string(), title: None, author: None, date: None, content: None }
     }
 
     #[test]

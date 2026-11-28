@@ -47,6 +47,10 @@ pub struct Args {
     #[arg(long, num_args = 1..)]
     pub remove_selectors: Option<Vec<String>>,
 
+    /// Build articles from the full HTML embedded in the feed instead of scraping each page
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    pub feed_content: Option<bool>,
+
     /// Print timing information for each pipeline stage
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub report_times: Option<bool>,

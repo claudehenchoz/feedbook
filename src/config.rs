@@ -27,6 +27,7 @@ struct RawDefaults {
     force:             Option<bool>,
     content_selectors: Option<Vec<String>>,
     remove_selectors:  Option<Vec<String>>,
+    feed_content:      Option<bool>,
     report_times:      Option<bool>,
     log:               Option<bool>,
 }
@@ -45,6 +46,7 @@ struct RawFeed {
     outfolder:         Option<String>,
     content_selectors: Option<Vec<String>>,
     remove_selectors:  Option<Vec<String>>,
+    feed_content:      Option<bool>,
     report_times:      Option<bool>,
     // dbpath intentionally absent — deny_unknown_fields rejects it with a clear error
 }
@@ -63,6 +65,7 @@ impl RawFeed {
             outfolder: None,
             content_selectors: None,
             remove_selectors: None,
+            feed_content: None,
             report_times: None,
         }
     }
@@ -89,6 +92,9 @@ pub struct ResolvedFeedConfig {
     pub outfolder:         Option<String>,
     pub content_selectors: Option<Vec<String>>,
     pub remove_selectors:  Option<Vec<String>>,
+    /// Build articles from the HTML embedded in the feed instead of scraping
+    /// the article pages (items without embedded content are still scraped).
+    pub feed_content:      bool,
     pub report_times:      bool,
 }
 
@@ -235,6 +241,7 @@ fn merge(cli: &Args, defaults: &RawDefaults, feed: &RawFeed, config_dir: &Path) 
         remove_selectors:  cli.remove_selectors.clone()
                                .or_else(|| feed.remove_selectors.clone())
                                .or_else(|| defaults.remove_selectors.clone()),
+        feed_content:      cli.feed_content.or(feed.feed_content).or(defaults.feed_content).unwrap_or(false),
         report_times:      cli.report_times.or(feed.report_times).or(defaults.report_times).unwrap_or(false),
     }
 }
@@ -304,6 +311,7 @@ mod tests {
             outfolder: None,
             content_selectors: None,
             remove_selectors: None,
+            feed_content: None,
             report_times: None,
             log: None,
             trace: None,
@@ -379,7 +387,39 @@ mod tests {
         assert_eq!(cfg.max_image_width, 460);
         assert!(!cfg.kobo);
         assert!(!cfg.report_times);
+        assert!(!cfg.feed_content);
         assert!(cfg.limit.is_none());
+    }
+
+    #[test]
+    fn merge_feed_content_feed_overrides_defaults_and_cli_overrides_feed() {
+        let mut defaults = blank_defaults();
+        defaults.feed_content = Some(true);
+        let mut feed = make_feed("https://example.com/feed");
+        assert!(merge(&blank_args(), &defaults, &feed, Path::new(".")).feed_content);
+        feed.feed_content = Some(false);
+        assert!(!merge(&blank_args(), &defaults, &feed, Path::new(".")).feed_content);
+        let mut cli = blank_args();
+        cli.feed_content = Some(true);
+        assert!(merge(&cli, &defaults, &feed, Path::new(".")).feed_content);
+    }
+
+    #[test]
+    fn plan_run_accepts_feed_content_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = blank_args();
+        args.config = Some(write_config(dir.path(), r#"
+            [defaults]
+            feed_content = true
+            [[feeds]]
+            url = "https://a.example/feed"
+            [[feeds]]
+            url = "https://b.example/feed"
+            feed_content = false
+        "#));
+        let plan = plan_run(&args).unwrap();
+        let flags: Vec<bool> = plan.feeds.iter().map(|f| f.feed_content).collect();
+        assert_eq!(flags, [true, false]);
     }
 
     #[test]

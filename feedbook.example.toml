@@ -67,5 +67,11 @@ content_selectors  = ["article.post", ".entry-content"]
 remove_selectors   = [".post-footer", ".related-posts", ".sidebar"]
 
 [[feeds]]
+# The feed already contains each full article (Atom <content> / RSS
+# content:encoded): build chapters from it instead of scraping each page.
+url          = "https://www.theatlantic.com/feed/best-of/"
+feed_content = true
+
+[[feeds]]
 url     = "https://another.example.com/rss"
 enabled = false         # temporarily disabled — won't be processed

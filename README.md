@@ -112,6 +112,7 @@ All keys are optional except `url` on each feed.
 | `force`             | bool             | `false`          | Re-fetch articles already in the cache                              |
 | `content_selectors` | array of strings | —                | CSS selectors for the article body; bypasses Readability when set   |
 | `remove_selectors`  | array of strings | —                | CSS selectors for elements to strip before extraction               |
+| `feed_content`      | bool             | `false`          | Build articles from the full HTML in the feed instead of scraping   |
 | `report_times`      | bool             | `false`          | Print a per-stage timing table at the end of the run                 |
 | `log`               | bool             | `false`          | Write a timestamped `feedbook.log` next to the binary every run     |
 
@@ -132,6 +133,7 @@ Every config key has a matching flag. CLI flags override everything.
 | `--force`             | Re-fetch cached articles                                                 |
 | `--content-selectors` | Space-separated list of selectors                                        |
 | `--remove-selectors`  | Space-separated list of selectors                                        |
+| `--feed-content`      | Use article HTML embedded in the feed instead of scraping                |
 | `--report-times`      | Print timing info per stage                                              |
 | `--log`               | Write `feedbook.log` next to the binary                                  |
 
@@ -158,6 +160,9 @@ feedbook --url https://example.com/feed.rss \
   --content-selectors "article.post" ".entry-content" \
   --remove-selectors ".post-footer" ".related-posts"
 
+# Feed that carries full articles: no page scraping at all
+feedbook --url https://www.theatlantic.com/feed/best-of/ --feed-content
+
 # Process every feed in feedbook.toml
 feedbook
 ```
@@ -171,6 +176,8 @@ feedbook
 **Kobo KEPUB.** With `--kobo`, Feedbook produces a `.kepub.epub` file. It's still a valid EPUB 3 archive — Kobo's firmware detects the extension and applies its extended rendering pipeline, unlocking reading statistics, precise bookmarks, and highlights that aren't available for plain sideloaded EPUBs.
 
 **Custom content selectors.** By default Feedbook uses the [Readability](https://github.com/mozilla/readability) algorithm to extract article bodies. For sites where it produces poor results, `content_selectors` takes over: every matching element becomes part of the article body, and Readability is bypassed. `remove_selectors` strips noise (nav, banners, comments) *before* extraction — it only applies when `content_selectors` is also set. If the content selectors match nothing on a given page, Feedbook falls back to Readability automatically. Because the custom path produces no metadata, title, author, and date come from the feed.
+
+**Full-content feeds.** Some feeds already carry each complete article (Atom `<content>` or RSS `content:encoded`), e.g. The Atlantic's `https://www.theatlantic.com/feed/best-of/`. With `feed_content = true`, Feedbook builds each chapter from that HTML and never fetches the article pages: no Readability, faster runs, less memory. The HTML is sanitized the same way as scraped pages. `remove_selectors` still applies, `content_selectors` is ignored, and images are downloaded as usual. Title, author, and date come from the feed. Items without embedded content (summaries/descriptions don't count) are scraped normally. Articles already cached from earlier scraping runs are kept; use `--force` once to rebuild them from the feed.
 
 **Output.** Feedbook always emits one log line per event to stdout, prefixed with the feed's hostname so lines stay readable when processing multiple feeds:
 

@@ -21,6 +21,47 @@ fn parse_date(s: &str) -> Option<DateTime<Utc>> {
     None
 }
 
+/// Strips every element matching one of `selectors`.
+fn remove_matching(doc: &Document, selectors: Option<&[String]>) {
+    for sel in selectors.unwrap_or_default() {
+        doc.select(sel).remove();
+    }
+}
+
+/// Builds an article from the HTML the feed itself carries (no page fetch,
+/// no Readability): `data-*` hygiene, `remove_selectors`, then sanitizing.
+/// Runs on the blocking pool under a `cpu_sem` permit like scraping does.
+/// Title, author and date come from the feed item.
+pub async fn article_from_feed(
+    item: FeedItem,
+    html: String,
+    sanitizer: Arc<Builder<'static>>,
+    cpu_sem: &Semaphore,
+    remove_selectors: Option<Arc<Vec<String>>>,
+) -> Article {
+    let _permit = cpu_sem.acquire().await.expect("cpu semaphore is never closed");
+    let span = tracing::info_span!("sanitize_html");
+    let sanitized = tokio::task::spawn_blocking(move || {
+        let _enter = span.enter();
+        crate::profile::cpu_timed(|| {
+            let cleaned = crate::sanitize::sanitize_data_attrs(&html);
+            let body = match remove_selectors.as_deref().map(Vec::as_slice) {
+                Some(rm) => {
+                    let doc = Document::fragment(cleaned.as_str());
+                    remove_matching(&doc, Some(rm));
+                    doc.html_root().inner_html().to_string()
+                }
+                None => cleaned,
+            };
+            sanitize_html(&sanitizer, &body)
+        })
+    })
+    .await
+    .ok(); // JoinError → cached with no content, like a Readability failure
+
+    Article { url: item.url, title: item.title, author: item.author, date: item.date, html: sanitized }
+}
+
 /// Fetches and extracts one article. Extraction and sanitizing run on the
 /// blocking pool under a `cpu_sem` permit, so they neither stall the task that
 /// drives the network nor pile up more parsed pages than there are cores.
@@ -55,11 +96,7 @@ pub async fn scrape_article(
         let outcome = tokio::task::spawn_blocking(move || {
             let cleaned = crate::sanitize::sanitize_data_attrs(&html);
             let doc = Document::from(cleaned.as_str());
-            if let Some(rm) = remove_sels {
-                for sel in rm.iter() {
-                    doc.select(sel).remove();
-                }
-            }
+            remove_matching(&doc, remove_sels.as_deref().map(Vec::as_slice));
             let mut extracted = String::new();
             for sel in content_sels.iter() {
                 for node in doc.select(sel).iter() {
@@ -188,6 +225,7 @@ mod tests {
             title: Some("Test".to_string()),
             author: None,
             date: None,
+            content: None,
         };
         let result = scrape_article(
             &http, item, sanitizer, &Semaphore::new(1),
@@ -223,6 +261,7 @@ mod tests {
             title: Some("Test Article Title".to_string()),
             author: None,
             date: None,
+            content: None,
         };
         let result = scrape_article(
             &http, item, sanitizer, &Semaphore::new(1),
@@ -233,5 +272,28 @@ mod tests {
         assert!(result.is_some());
         let article = result.unwrap();
         assert!(!article.url.is_empty());
+    }
+
+    // ── article_from_feed ─────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn article_from_feed_sanitizes_without_network() {
+        let item = crate::model::FeedItem {
+            url: "https://example.com/a".to_string(),
+            title: Some("Feed Title".to_string()),
+            author: Some("Feed Author".to_string()),
+            date: None,
+            content: None,
+        };
+        let html = r#"<p data-track="x">Hello <b>world</b></p><script>alert(1)</script><div class="ad">Buy</div>"#;
+        let remove = Some(Arc::new(vec![".ad".to_string()]));
+        let article = article_from_feed(item, html.to_string(), build_sanitizer(), &Semaphore::new(1), remove).await;
+        assert_eq!(article.title.as_deref(), Some("Feed Title"));
+        assert_eq!(article.author.as_deref(), Some("Feed Author"));
+        let body = article.html.expect("sanitized body");
+        assert!(body.contains("Hello <b>world</b>"), "{body}");
+        assert!(!body.contains("script") && !body.contains("alert"), "{body}");
+        assert!(!body.contains("data-track"), "{body}");
+        assert!(!body.contains("Buy"), "{body}");
     }
 }
