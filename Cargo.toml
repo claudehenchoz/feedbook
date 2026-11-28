@@ -38,9 +38,6 @@ cpu-time = "1.0"
 httpmock = "0.9"
 tempfile = "3.27"
 
-[patch.crates-io]
-boring2 = { path = "patches/boring2" }
-
 [profile.release]
 opt-level = 3
 lto = "fat"
