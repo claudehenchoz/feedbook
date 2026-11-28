@@ -21,6 +21,8 @@ armv7 musl, on every push/PR; the release workflow reuses it. MSRV is `rust-vers
 armv7 musl builds with `--cfg libc_unstable_musl_v1_2` (`.cargo/config.toml`) so `libc::time_t`
 is 64-bit like the real musl ABI; btls (wreq's TLS backend) fails to compile otherwise. There are
 no vendored crate patches — don't add one for this class of issue.
+CI and release install cross from a pinned git rev: the 0.2.5 release's images have musl 1.1
+headers (32-bit `time_t`) and fail the same way.
 
 ## Architecture
 
