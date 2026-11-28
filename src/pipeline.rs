@@ -74,12 +74,18 @@ impl<'a> ArticlePipeline<'a> {
             .await
     }
 
-    async fn process(&self, item: FeedItem) -> Option<Scraped> {
+    async fn process(&self, mut item: FeedItem) -> Option<Scraped> {
         let item_url = item.url.clone();
-        let article = scraper::scrape_article(
-            &self.http, item, self.sanitizer.clone(), self.cpu_sem, self.log.clone(),
-            self.content_selectors.clone(), self.remove_selectors.clone(),
-        ).await;
+        let embedded = if self.cfg.feed_content { item.content.take() } else { None };
+        let article = match embedded {
+            Some(html) => Some(scraper::article_from_feed(
+                item, html, self.sanitizer.clone(), self.cpu_sem, self.remove_selectors.clone(),
+            ).await),
+            None => scraper::scrape_article(
+                &self.http, item, self.sanitizer.clone(), self.cpu_sem, self.log.clone(),
+                self.content_selectors.clone(), self.remove_selectors.clone(),
+            ).await,
+        };
 
         let label = article.as_ref().and_then(|a| a.title.as_deref()).unwrap_or(&item_url);
         self.log.println(&format!("Article: {}", label));

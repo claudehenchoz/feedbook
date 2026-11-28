@@ -58,7 +58,7 @@ pub async fn fetch_feed(
 
     let feed_title = feed
         .title
-        .map(|t| t.content)
+        .map(plain_text)
         .unwrap_or_else(|| DEFAULT_TITLE.to_string());
 
     let feed_link = feed.links.into_iter().next().map(|l| l.href);
@@ -70,10 +70,11 @@ pub async fn fetch_feed(
             let url = entry.links.into_iter().next()?.href;
             Some(FeedItem {
                 url,
-                title: entry.title.map(|t| t.content),
+                title: entry.title.map(plain_text),
                 author: entry.authors.into_iter().next().and_then(|a| a.name),
                 date: entry.published.or(entry.updated)
                     .and_then(|dt| utc_from_nanos(dt.timestamp().as_nanosecond())),
+                content: entry.content.and_then(|c| c.body).filter(|b| !b.trim().is_empty()),
             })
         })
         .collect();
@@ -88,6 +89,17 @@ pub async fn fetch_feed(
         etag,
         last_modified,
     })
+}
+
+/// A feed text construct as plain text. Atom `type="html"` titles (e.g. The
+/// Atlantic's `A Little <em>The Crucible</em>`) are reduced to their text so
+/// markup doesn't show up escaped in chapter headings and the TOC.
+fn plain_text(text: feed_rs::model::Text) -> String {
+    match text.content_type.as_str() {
+        "text/html" | "application/xhtml+xml" =>
+            dom_query::Document::fragment(text.content.as_str()).text().trim().to_string(),
+        _ => text.content,
+    }
 }
 
 /// feed-rs reports instants as jiff values; the rest of feedbook uses chrono.
@@ -206,6 +218,35 @@ mod tests {
         assert_eq!(data.items.len(), 1);
         assert_eq!(data.items[0].url, "https://example.com/atom-article");
         assert_eq!(data.items[0].author.as_deref(), Some("Jane Doe"));
+    }
+
+    #[tokio::test]
+    async fn fetch_feed_captures_embedded_content() {
+        let atom = r#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>A</title>
+<entry><title>Full &amp; &lt;i&gt;plain&lt;/i&gt;</title><link href="https://example.com/full"/>
+<content type="html">&lt;p&gt;Whole &lt;b&gt;article&lt;/b&gt;&lt;/p&gt;</content>
+<summary type="html">teaser</summary></entry>
+<entry><title type="html">A Little &lt;em&gt;The Crucible&lt;/em&gt; &amp;amp; more</title><link href="https://example.com/bare"/></entry>
+</feed>"#;
+        let rss = r#"<?xml version="1.0"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>R</title>
+<item><link>https://example.com/r</link><description>teaser</description>
+<content:encoded><![CDATA[<p>RSS body</p>]]></content:encoded></item>
+</channel></rss>"#;
+        let server = MockServer::start();
+        server.mock(|when, then| { when.method(GET).path("/atom.xml"); then.status(200).body(atom); });
+        server.mock(|when, then| { when.method(GET).path("/rss.xml"); then.status(200).body(rss); });
+        let client = test_client();
+
+        let data = fetch_feed(&client, &server.url("/atom.xml"), None, None).await.unwrap().feed.unwrap();
+        assert_eq!(data.items[0].content.as_deref(), Some("<p>Whole <b>article</b></p>"));
+        assert_eq!(data.items[0].title.as_deref(), Some("Full & <i>plain</i>"), "plain title untouched");
+        assert_eq!(data.items[1].title.as_deref(), Some("A Little The Crucible & more"), "html title flattened");
+        assert!(data.items[1].content.is_none());
+
+        let data = fetch_feed(&client, &server.url("/rss.xml"), None, None).await.unwrap().feed.unwrap();
+        assert_eq!(data.items[0].content.as_deref(), Some("<p>RSS body</p>"));
     }
 
     #[tokio::test]

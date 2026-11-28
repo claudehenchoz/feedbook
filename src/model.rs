@@ -31,4 +31,8 @@ pub struct FeedItem {
     pub title: Option<String>,
     pub author: Option<String>,
     pub date: Option<DateTime<Utc>>,
+    /// Full article HTML embedded in the feed (Atom `<content>`, RSS
+    /// `content:encoded`), unsanitized. Used instead of scraping when the
+    /// feed's `feed_content` option is on.
+    pub content: Option<String>,
 }
