@@ -79,6 +79,7 @@ fn fixup_xhtml(html: &str) -> String {
     static FRAG_HREF_RE: OnceLock<Regex> = OnceLock::new();
     static H_TAG_RE:     OnceLock<Regex> = OnceLock::new();
     static BLOCK_IN_H_RE: OnceLock<Regex> = OnceLock::new();
+    static FIGCAPTION_OPEN_RE: OnceLock<Regex> = OnceLock::new();
 
     // Step 1: self-close void elements.
     let void_re = VOID_RE.get_or_init(|| {
@@ -152,8 +153,14 @@ fn fixup_xhtml(html: &str) -> String {
     }).into_owned();
 
     // Step 6: Fix empty IDs (illegal in XML) and orphaned figcaptions (illegal outside <figure>)
-    html.replace(r#" id="""#, "")
-        .replace("<figcaption>", r#"<div class="figcaption">"#)
+    // The opening tag usually carries attributes (`class="wp-element-caption"`); it must be
+    // rewritten whenever the closing tag is, or the element ends up as <figcaption …>…</div>.
+    let figcaption_open = FIGCAPTION_OPEN_RE.get_or_init(|| {
+        Regex::new(r"(?i)<figcaption(?:\s[^>]*)?>").unwrap()
+    });
+    let html = html.replace(r#" id="""#, "");
+    figcaption_open
+        .replace_all(&html, r#"<div class="figcaption">"#)
         .replace("</figcaption>", "</div>")
 }
 
@@ -506,6 +513,17 @@ mod tests {
     }
 
     // ── fixup_xhtml ───────────────────────────────────────────────────────────
+
+    #[test]
+    fn fixup_xhtml_rewrites_figcaption_with_attributes() {
+        let result = fixup_xhtml(
+            r#"<figure><img src="x.jpg"><figcaption class="wp-element-caption">Bild</figcaption></figure><figcaption>Orphan</figcaption>"#,
+        );
+        assert!(!result.contains("figcaption>"), "got: {}", result);
+        assert!(!result.contains("<figcaption"), "got: {}", result);
+        assert_eq!(result.matches(r#"<div class="figcaption">"#).count(), 2, "got: {}", result);
+        assert_eq!(result.matches("</div>").count(), 2, "got: {}", result);
+    }
 
     #[test]
     fn fixup_xhtml_self_closes_br() {
