@@ -50,7 +50,7 @@ pub async fn fetch_feed(
     let feed_parse_span = tracing::info_span!("feed_parse");
     let feed = tokio::task::spawn_blocking(move || {
         let _enter = feed_parse_span.enter();
-        crate::profile::cpu_timed(|| feed_rs::parser::parse(bytes.as_ref()))
+        crate::profile::cpu_timed(|| parse_feed(bytes.as_ref()))
     })
     .await
     .map_err(|e| AppError::Other(format!("Parse task panicked: {e}")))?
@@ -89,6 +89,144 @@ pub async fn fetch_feed(
         etag,
         last_modified,
     })
+}
+
+fn parse_feed(bytes: &[u8]) -> Result<feed_rs::model::Feed, feed_rs::parser::ParseFeedError> {
+    let cleaned = strip_empty_text_elements(bytes);
+    feed_rs::parser::parse(cleaned.as_slice())
+}
+
+fn strip_empty_text_elements(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+    while i < input.len() {
+        if input[i..].starts_with(b"<![CDATA[") {
+            let end = input[i + 9..]
+                .windows(3)
+                .position(|w| w == b"]]>")
+                .map_or(input.len(), |p| i + 9 + p + 3);
+            out.extend_from_slice(&input[i..end]);
+            i = end;
+            continue;
+        }
+        if input[i..].starts_with(b"<!--") {
+            let end = input[i + 4..]
+                .windows(3)
+                .position(|w| w == b"-->")
+                .map_or(input.len(), |p| i + 4 + p + 3);
+            out.extend_from_slice(&input[i..end]);
+            i = end;
+            continue;
+        }
+        if input[i] == b'<'
+            && !matches!(input.get(i + 1), Some(b'/' | b'!' | b'?' | b'<'))
+            && let Some((name_end, tag_end, self_closing)) = scan_start_tag(input, i)
+        {
+            let name = local_name(&input[i + 1..name_end]);
+            if is_text_element(name) {
+                if self_closing {
+                    i = tag_end;
+                    continue;
+                }
+                if let Some(close_end) = scan_empty_element_end(input, tag_end, name) {
+                    i = close_end;
+                    continue;
+                }
+            }
+            out.extend_from_slice(&input[i..tag_end]);
+            i = tag_end;
+            continue;
+        }
+        out.push(input[i]);
+        i += 1;
+    }
+    out
+}
+
+fn scan_start_tag(input: &[u8], start: usize) -> Option<(usize, usize, bool)> {
+    let mut i = start + 1;
+    let name_start = i;
+    while i < input.len()
+        && !input[i].is_ascii_whitespace()
+        && !matches!(input[i], b'/' | b'>')
+    {
+        i += 1;
+    }
+    let name_end = i;
+    if name_end == name_start {
+        return None;
+    }
+    let mut quote = None;
+    while i < input.len() {
+        let b = input[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => {
+                let mut last = i;
+                while last > name_end && input[last - 1].is_ascii_whitespace() {
+                    last -= 1;
+                }
+                let self_closing = last > name_end && input[last - 1] == b'/';
+                return Some((name_end, i + 1, self_closing));
+            }
+            None => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn scan_empty_element_end(input: &[u8], content_start: usize, name: &[u8]) -> Option<usize> {
+    let mut i = content_start;
+    loop {
+        while i < input.len() && input[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if !input[i..].starts_with(b"<![CDATA[") {
+            break;
+        }
+        let inner_start = i + 9;
+        let rel_end = input[inner_start..].windows(3).position(|w| w == b"]]>")?;
+        if !input[inner_start..inner_start + rel_end]
+            .iter()
+            .all(|b| b.is_ascii_whitespace())
+        {
+            return None;
+        }
+        i = inner_start + rel_end + 3;
+    }
+    if !input[i..].starts_with(b"</") {
+        return None;
+    }
+    let mut j = i + 2;
+    let close_start = j;
+    while j < input.len() && !input[j].is_ascii_whitespace() && input[j] != b'>' {
+        j += 1;
+    }
+    if local_name(&input[close_start..j]) != name {
+        return None;
+    }
+    while j < input.len() && input[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    if input.get(j) != Some(&b'>') {
+        return None;
+    }
+    Some(j + 1)
+}
+
+fn local_name(name: &[u8]) -> &[u8] {
+    name.rsplit(|&b| b == b':').next().unwrap_or(name)
+}
+
+fn is_text_element(name: &[u8]) -> bool {
+    name == b"title".as_slice()
+        || name == b"subtitle".as_slice()
+        || name == b"rights".as_slice()
+        || name == b"summary".as_slice()
+        || name == b"content".as_slice()
 }
 
 /// A feed text construct as plain text. Atom `type="html"` titles (e.g. The
@@ -247,6 +385,29 @@ mod tests {
 
         let data = fetch_feed(&client, &server.url("/rss.xml"), None, None).await.unwrap().feed.unwrap();
         assert_eq!(data.items[0].content.as_deref(), Some("<p>RSS body</p>"));
+    }
+
+    #[tokio::test]
+    async fn fetch_feed_tolerates_empty_atom_text_elements() {
+        let atom = r#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>Jekyll</title>
+<entry><title>One</title><link href="https://example.com/1"/>
+<summary type="html"><![CDATA[]]></summary>
+<content type="html">&lt;p&gt;Body&lt;/p&gt;</content></entry>
+<entry><title>Two</title><link href="https://example.com/2"/>
+<summary type="html"/></entry>
+<entry><title>Three</title><link href="https://example.com/3"/>
+<content type="html"><![CDATA[]]></content></entry>
+</feed>"#;
+        let server = MockServer::start();
+        server.mock(|when, then| { when.method(GET).path("/jekyll.xml"); then.status(200).body(atom); });
+        let client = test_client();
+        let data = fetch_feed(&client, &server.url("/jekyll.xml"), None, None).await.unwrap().feed.unwrap();
+        assert_eq!(data.title, "Jekyll");
+        assert_eq!(data.items.len(), 3);
+        assert_eq!(data.items[0].content.as_deref(), Some("<p>Body</p>"));
+        assert!(data.items[1].content.is_none());
+        assert!(data.items[2].content.is_none());
     }
 
     #[tokio::test]
