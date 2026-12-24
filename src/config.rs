@@ -232,9 +232,9 @@ fn merge(cli: &Args, defaults: &RawDefaults, feed: &RawFeed, config_dir: &Path) 
         no_images:       cli.no_images.or(feed.no_images).or(defaults.no_images).unwrap_or(false),
         max_image_width: cli.max_image_width.or(feed.max_image_width).or(defaults.max_image_width).unwrap_or(460),
         kobo:            cli.kobo.or(feed.kobo).or(defaults.kobo).unwrap_or(false),
-        outfolder:         cli.outfolder.as_deref().map(&resolve)
-                               .or_else(|| feed.outfolder.as_deref().map(&resolve))
-                               .or_else(|| defaults.outfolder.as_deref().map(&resolve)),
+        outfolder:         cli.outfolder.as_deref().map(resolve)
+                               .or_else(|| feed.outfolder.as_deref().map(resolve))
+                               .or_else(|| defaults.outfolder.as_deref().map(resolve)),
         content_selectors: cli.content_selectors.clone()
                                .or_else(|| feed.content_selectors.clone())
                                .or_else(|| defaults.content_selectors.clone()),
