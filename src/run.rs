@@ -11,14 +11,16 @@ use chrono::{DateTime, Utc};
 use tracing::Instrument as _;
 use crate::cache::{self, Db};
 use crate::config::{Concurrency, ResolvedFeedConfig};
-use crate::cover::{self, CoverTemplate};
+use crate::cover::{self, CoverContent};
 use crate::epub;
 use crate::error::AppError;
+use crate::favicon;
 use crate::feed;
+use crate::hostname;
 use crate::model::FeedItem;
 use crate::images;
 use crate::log::LogSink;
-use crate::model::{Article, ProcessedImage};
+use crate::model::{Article, CoverIcon, ProcessedImage};
 use crate::pipeline::ArticlePipeline;
 use crate::policy;
 
@@ -43,18 +45,18 @@ pub async fn run_feed(
 
     // ── Scrape new articles (+ their images) and cache them ──────────────────
     let to_fetch = policy::select_new_items(feed.items, &cache::get_cached_urls(&conn, &cfg.url)?, cfg);
-    // With new articles a rebuild is certain, so the cover (favicon discovery
-    // on a cold cache) is prepared while they download instead of afterwards.
-    let (scraped, early_cover) = if to_fetch.is_empty() {
+    // With new articles a rebuild is certain, so the cover icon (favicon
+    // discovery on a cold cache) is prepared while they download instead of afterwards.
+    let (scraped, early_icon) = if to_fetch.is_empty() {
         (vec![], None)
     } else {
         let cached_images = if cfg.no_images { HashSet::new() } else { cache::get_cached_image_sha1s(&conn)? };
         let pipeline = ArticlePipeline::new(cfg, client, &log, concurrency, cached_images, cpu_sem);
-        let (scraped, cover) = tokio::join!(
+        let (scraped, icon) = tokio::join!(
             pipeline.run(to_fetch),
-            cover_template(&conn, client, cfg, feed.link.as_deref(), &log),
+            cover_icon(&conn, client, cfg, feed.link.as_deref(), &log),
         );
-        (scraped, Some(cover))
+        (scraped, Some(icon))
     };
     {
         let _span = tracing::info_span!("db_inserts").entered();
@@ -85,15 +87,14 @@ pub async fn run_feed(
     // ── Assemble and write ───────────────────────────────────────────────────
     let epub_images = load_epub_images(&conn, cfg, &articles)?;
 
-    let template = match early_cover {
-        Some(cover) => cover?,
-        None => cover_template(&conn, client, cfg, feed.link.as_deref(), &log).await?,
+    let icon = match early_icon {
+        Some(icon) => icon?,
+        None => cover_icon(&conn, client, cfg, feed.link.as_deref(), &log).await?,
     };
-    let Some(template) = template else {
-        return Ok(FeedOutcome::Skipped);
-    };
-    let cover_png = apply_cover_date(template, feed.date).await;
-    log.println("Cover ready");
+    let cover_png = draw_cover(cfg, &articles, icon, feed.date).await;
+    if cover_png.is_some() {
+        log.println("Cover ready");
+    }
 
     log.println(&format!("Building {} ({} articles)...",
         if cfg.kobo { "KEPUB" } else { "EPUB" }, articles.len()));
@@ -182,55 +183,66 @@ fn load_epub_images(conn: &Db, cfg: &ResolvedFeedConfig, articles: &[Article]) -
         .collect())
 }
 
-/// The cover template from cache, or freshly rendered (favicon fetch + grid)
-/// and cached. Keyed by feed URL + configured name only, so the expensive part
-/// is reused across runs. `Ok(None)` if rendering failed (the feed is skipped).
-async fn cover_template(
+/// The publication's icon at cover size, from cache or freshly discovered and
+/// cached; that a site has none is cached too. Only database errors fail.
+async fn cover_icon(
     conn: &Db,
     client: &wreq::Client,
     cfg: &ResolvedFeedConfig,
     feed_link: Option<&str>,
     log: &LogSink,
-) -> Result<Option<CoverTemplate>, AppError> {
-    let key = format!("{}|{}", cfg.url, cfg.name.as_deref().unwrap_or(""));
+) -> Result<CoverIcon, AppError> {
+    // The table held whole cover canvases under other keys in releases up to
+    // 0.3.1; those rows expire by age.
+    let key = format!("icon|{}", cfg.url);
     let cached = cache::get_cached_cover(conn, &key)?
-        .and_then(|c| CoverTemplate::from_raw(c.width, c.height, c.data));
-    if let Some(template) = cached {
+        .and_then(|c| CoverIcon::from_raw(c.width, c.height, c.data));
+    if let Some(icon) = cached {
         log.println("Cover template cached");
-        return Ok(Some(template));
+        return Ok(icon);
     }
 
     // Own task so a panic while scraping a third-party homepage degrades to
     // "no favicon" instead of failing the feed.
     let (client, url, link) = (client.clone(), cfg.url.clone(), feed_link.map(str::to_owned));
-    let favicon = tokio::spawn(async move { cover::fetch_favicon(&client, &url, link.as_deref()).await })
+    let favicon = tokio::spawn(async move { favicon::fetch_favicon(&client, &url, link.as_deref()).await })
         .instrument(tracing::info_span!("favicon_fetch"))
         .await
         .ok()
         .flatten();
     log.println("Generating cover template...");
 
-    let title = cfg.display_name();
     let span = tracing::info_span!("cover_template");
-    let rendered = tokio::task::spawn_blocking(move || {
+    let icon = tokio::task::spawn_blocking(move || {
         let _enter = span.enter();
-        cover::generate_cover_template(&title, favicon.as_deref())
+        favicon.and_then(|bytes| favicon::prepare_icon(&bytes))
     })
-    .await;
-    let Ok(Ok(template)) = rendered else {
-        return Ok(None);
-    };
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_else(CoverIcon::missing);
 
-    let _ = cache::store_cover(conn, &key, template.width, template.height, &template.rgba);
-    Ok(Some(template))
+    let _ = cache::store_cover(conn, &key, icon.side, icon.side, &icon.rgba);
+    Ok(icon)
 }
 
-/// Overlays the feed date; `None` (EPUB without cover) if encoding fails.
-async fn apply_cover_date(template: CoverTemplate, date: Option<DateTime<Utc>>) -> Option<Vec<u8>> {
+/// Draws the cover; `None` (EPUB without cover) if that fails.
+async fn draw_cover(cfg: &ResolvedFeedConfig, articles: &[Article], icon: CoverIcon, date: Option<DateTime<Utc>>) -> Option<Vec<u8>> {
+    let (identity, name) = (cfg.url.clone(), cfg.display_name());
+    let fallback_name = hostname::domain_title(&cfg.url);
+    let titles: Vec<String> = articles.iter().filter_map(|a| a.title.clone()).collect();
     let span = tracing::info_span!("cover_apply");
     tokio::task::spawn_blocking(move || {
         let _enter = span.enter();
-        cover::apply_date_to_cover(template, date)
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        cover::render_cover(&CoverContent {
+            identity: &identity,
+            name: &name,
+            fallback_name: &fallback_name,
+            date,
+            titles: &titles,
+            icon: Some(&icon),
+        })
     })
     .await
     .ok()?

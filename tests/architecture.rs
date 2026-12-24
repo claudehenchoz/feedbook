@@ -63,9 +63,10 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("cache",    &["error", "model"]),
     ("cli",      &[]),
     ("config",   &["cli", "error", "hostname"]),
-    ("cover",    &["error", "hostname"]),
+    ("cover",    &["error", "model"]),
     ("epub",     &["error", "images", "model"]),
     ("error",    &[]),
+    ("favicon",  &["hostname", "model"]),
     ("feed",     &["error", "model", "profile"]),
     ("hostname", &[]),
     ("http",     &["hostname", "profile"]),
@@ -75,7 +76,7 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("pipeline", &["config", "http", "images", "log", "model", "sanitize", "scraper"]),
     ("policy",   &["config", "model"]),
     ("profile",  &[]),
-    ("run",      &["cache", "config", "cover", "epub", "error", "feed", "images", "log", "model", "pipeline", "policy"]),
+    ("run",      &["cache", "config", "cover", "epub", "error", "favicon", "feed", "hostname", "images", "log", "model", "pipeline", "policy"]),
     ("sanitize", &[]),
     ("scraper",  &["http", "log", "model", "profile", "sanitize"]),
 ];
@@ -103,11 +104,11 @@ fn module_dependencies_match_declared_graph() {
 
 /// ADR-0011: layers. A module may depend on its own layer or lower, never higher.
 ///   0 foundation    — plain data, pure helpers, cross-cutting sinks
-///   1 services      — one external system or format each (HTTP, SQLite, feed, HTML, images, cover, EPUB, config file)
+///   1 services      — one external system or format each (HTTP, SQLite, feed, HTML, images, favicon, cover, EPUB, config file)
 ///   2 orchestration — sequencing of services for one feed
 const LAYERS: &[(&str, u8)] = &[
     ("cli", 0), ("error", 0), ("hostname", 0), ("log", 0), ("model", 0), ("profile", 0), ("sanitize", 0),
-    ("cache", 1), ("config", 1), ("policy", 1), ("cover", 1), ("epub", 1), ("feed", 1), ("http", 1), ("images", 1), ("scraper", 1),
+    ("cache", 1), ("config", 1), ("policy", 1), ("cover", 1), ("epub", 1), ("favicon", 1), ("feed", 1), ("http", 1), ("images", 1), ("scraper", 1),
     ("pipeline", 2), ("run", 2),
 ];
 
@@ -211,10 +212,10 @@ fn no_grab_bag_modules() {
 }
 
 /// ADR-0002: URL → host parsing goes through `hostname.rs`.
-/// cover.rs is allowed because it rebuilds `scheme://host` base URLs for favicon discovery.
+/// favicon.rs is allowed because it rebuilds `scheme://host` base URLs for favicon discovery.
 #[test]
 fn host_parsing_only_in_hostname_module() {
-    let allowed = ["src/hostname.rs", "src/cover.rs"];
+    let allowed = ["src/hostname.rs", "src/favicon.rs"];
     let offenders: Vec<String> = sources().into_iter()
         .filter(|(path, src)| !allowed.contains(&path.as_str()) && src.contains(".host_str()"))
         .map(|(path, _)| path)

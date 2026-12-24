@@ -22,8 +22,8 @@ CI (`.github/workflows/ci.yml`) runs clippy `-D warnings` + `cargo test`, and `c
 armv7 musl, on every push/PR; the release workflow reuses it. MSRV is `rust-version` in Cargo.toml.
 Tests make no real network calls (HTTP via `httpmock` local servers). A `v*` tag triggers
 `release.yml`, which cross-builds armv7/aarch64/x86_64 musl, builds Windows and macOS, and packages the device
-install kits from `install/` (`README.kobo.md`, `README.kindle.md`). The cover font is embedded
-from `assets/` via `include_bytes!`.
+install kits from `install/` (`README.kobo.md`, `README.kindle.md`). The cover fonts are embedded
+from `assets/` via `include_bytes!`; `scripts/build-cover-fonts.py` rebuilds them.
 
 armv7 musl builds with `--cfg libc_unstable_musl_v1_2` (`.cargo/config.toml`) so `libc::time_t`
 is 64-bit like the real musl ABI; btls (wreq's TLS backend) fails to compile otherwise. There are
@@ -38,7 +38,7 @@ main.rs   composition root: tracing setup → config::plan_run → Http::build_c
           → cache::prune_expired → run::run_feed per feed (buffer_unordered) → report
 run.rs    per feed: conditional GET (etag/last-modified) → new items → pipeline
           → cache::store_scraped → load_articles (limit) → fingerprint skip check
-          → embedded images → cover (cached template + date overlay) → EPUB
+          → embedded images → cover (cached icon + headlines + date) → EPUB
 pipeline  ArticlePipeline: scrape each item, then that article's images, bounded concurrency
 ```
 
@@ -51,11 +51,12 @@ pipeline  ArticlePipeline: scrape each item, then that article's images, bounded
 | `sanitize.rs` | ammonia policy, XHTML fixups, pre-Readability `data-*` hygiene |
 | `images.rs` | `ImageRef` (img refs in XHTML, `key()` = SHA-1 of absolute URL), download/resize/encode, size limits, integer downscale |
 | `cache.rs` | **all** SQL: schema/migrations, retention (`TTL_SECS`, `MAX_ARTICLES_PER_FEED`), typed reads/writes. `Db` is `!Send` — keep it on the task that opened it |
-| `cover.rs` | favicon discovery, cover template render, date overlay, template validation |
+| `cover.rs` | cover design: five layouts picked by feed URL, text setting, indexed canvas, PNG (ADR-0013) |
+| `favicon.rs` | favicon discovery, preparing the icon at its printed size |
 | `epub.rs` | chapter XHTML, Kobo spans, rbook write |
 | `http.rs` | client configuration, per-host page throttle (`get_throttled`), per-host capped image downloads (`download_capped`) |
 | `policy.rs` | business rules, no I/O: which items to scrape, rebuild decision, fingerprint, output naming |
-| `model.rs` | plain data shared by stages: `FeedItem`, `Article`, `ProcessedImage` |
+| `model.rs` | plain data shared by stages: `FeedItem`, `Article`, `ProcessedImage`, `CoverIcon` |
 | `log.rs` | user-facing lines (`LogSink`, stdout/stderr + optional `feedbook.log`) |
 | `profile.rs` | `--report-times` tracing layer and its typed event API (`cpu_timed`, `record_*`) |
 | `hostname.rs` | URL → host / apex / display title |
@@ -71,7 +72,7 @@ pipeline  ArticlePipeline: scrape each item, then that article's images, bounded
 ### Contracts to preserve
 
 CLI flags, TOML keys, SQLite schema (existing caches must open — see `open_db_migrates_legacy_schema`),
-output filenames, `host: message` log lines, fingerprint value (`fingerprint_value_is_stable`),
+output filenames, `host: message` log lines, fingerprint value (`fingerprint_value_is_stable`), a feed's cover design (`design_choice_is_stable`),
 `--report-times` span names.
 
 ### Key data flow detail

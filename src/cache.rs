@@ -8,7 +8,7 @@ use rusqlite::{Connection, params};
 use crate::error::AppError;
 use crate::model::{Article, ProcessedImage};
 
-/// Articles, images and cover templates older than this are pruned.
+/// Articles, images and cover icons older than this are pruned.
 const TTL_SECS: i64 = 90 * 24 * 60 * 60;
 
 /// Per-feed cap on cached articles (most recently fetched kept).
@@ -80,20 +80,20 @@ pub fn open_db(path: &Path) -> Result<Db, AppError> {
     let _ = conn.execute_batch("ALTER TABLE covers ADD COLUMN width  INTEGER NOT NULL DEFAULT 0");
     let _ = conn.execute_batch("ALTER TABLE covers ADD COLUMN height INTEGER NOT NULL DEFAULT 0");
     let _ = conn.execute_batch("ALTER TABLE feed_headers ADD COLUMN feed_link TEXT");
-    // Cover templates with stale dimensions are rejected by `cover::CoverTemplate::from_raw`
-    // and overwritten on the next build.
+    // `covers` holds one small icon per feed. Rows of releases up to 0.3.1 (whole cover
+    // canvases under other keys) are never read again and expire by age.
     Ok(conn)
 }
 
-/// A cover template row as stored (raw RGBA bytes). Validation is the
-/// cover module's job.
+/// A cover icon row as stored (raw RGBA bytes). Validation is
+/// `model::CoverIcon`'s job.
 pub struct CachedTemplate {
     pub width:  u32,
     pub height: u32,
     pub data:   Vec<u8>,
 }
 
-/// Deletes everything past its TTL (articles, images, cover templates) across
+/// Deletes everything past its TTL (articles, images, cover icons) across
 /// all feeds. Run once per process, before any feed is processed.
 pub fn prune_expired(conn: &Connection) -> Result<(), AppError> {
     let cutoff = Utc::now().timestamp() - TTL_SECS;
