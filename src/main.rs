@@ -4,6 +4,7 @@ mod config;
 mod cover;
 mod epub;
 mod error;
+mod favicon;
 mod feed;
 mod hostname;
 mod http;
