@@ -8,7 +8,7 @@ Status: accepted (2026-11-28)
 | layer | modules | rule |
 |---|---|---|
 | 0 foundation | cli, error, hostname, log, model, profile, sanitize | no knowledge of I/O systems (sanitize/hostname are pure) |
-| 1 services | cache (SQLite), config (file + CLI), cover, epub, feed, http, images, scraper | each wraps one external system or format |
+| 1 services | cache (SQLite), config (file + CLI), cover, epub, feed, http, images, kobo, scraper | each wraps one external system or format |
 | 2 orchestration | pipeline, run | sequence services for one feed; nothing depends on them but main |
 
 `main.rs` is the composition root above all layers.
