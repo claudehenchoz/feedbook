@@ -28,8 +28,26 @@ fn remove_matching(doc: &Document, selectors: Option<&[String]>) {
     }
 }
 
+/// Resolves relative `<img src>` values (`//host/a.jpg`, `/a.jpg`, `a.jpg`)
+/// against the article URL. The sanitizer drops relative URLs, so this has to
+/// happen before it runs or the images are lost. Links are left alone.
+fn absolutize_image_srcs(doc: &Document, article_url: &str) {
+    let Ok(base) = url::Url::parse(article_url) else { return };
+    for img in doc.select("img[src]").iter() {
+        let Some(src) = img.attr("src") else { continue };
+        let src = src.trim();
+        if !src.is_empty()
+            && url::Url::parse(src) == Err(url::ParseError::RelativeUrlWithoutBase)
+            && let Ok(resolved) = base.join(src)
+        {
+            img.set_attr("src", resolved.as_str());
+        }
+    }
+}
+
 /// Builds an article from the HTML the feed itself carries (no page fetch,
-/// no Readability): `data-*` hygiene, `remove_selectors`, then sanitizing.
+/// no Readability): `data-*` hygiene, `remove_selectors`, absolute image URLs,
+/// then sanitizing.
 /// Runs on the blocking pool under a `cpu_sem` permit like scraping does.
 /// Title, author and date come from the feed item.
 pub async fn article_from_feed(
@@ -41,19 +59,15 @@ pub async fn article_from_feed(
 ) -> Article {
     let _permit = cpu_sem.acquire().await.expect("cpu semaphore is never closed");
     let span = tracing::info_span!("sanitize_html");
+    let article_url = item.url.clone();
     let sanitized = tokio::task::spawn_blocking(move || {
         let _enter = span.enter();
         crate::profile::cpu_timed(|| {
             let cleaned = crate::sanitize::sanitize_data_attrs(&html);
-            let body = match remove_selectors.as_deref().map(Vec::as_slice) {
-                Some(rm) => {
-                    let doc = Document::fragment(cleaned.as_str());
-                    remove_matching(&doc, Some(rm));
-                    doc.html_root().inner_html().to_string()
-                }
-                None => cleaned,
-            };
-            sanitize_html(&sanitizer, &body)
+            let doc = Document::fragment(cleaned.as_str());
+            remove_matching(&doc, remove_selectors.as_deref().map(Vec::as_slice));
+            absolutize_image_srcs(&doc, &article_url);
+            sanitize_html(&sanitizer, &doc.html_root().inner_html())
         })
     })
     .await
@@ -93,10 +107,12 @@ pub async fn scrape_article(
     let html = if let Some(content_sels) = content_selectors {
         let remove_sels = remove_selectors;
         let sanitizer = sanitizer.clone();
+        let article_url = item.url.clone();
         let outcome = tokio::task::spawn_blocking(move || {
             let cleaned = crate::sanitize::sanitize_data_attrs(&html);
             let doc = Document::from(cleaned.as_str());
             remove_matching(&doc, remove_sels.as_deref().map(Vec::as_slice));
+            absolutize_image_srcs(&doc, &article_url);
             let mut extracted = String::new();
             for sel in content_sels.iter() {
                 for node in doc.select(sel).iter() {
@@ -295,5 +311,59 @@ mod tests {
         assert!(!body.contains("script") && !body.contains("alert"), "{body}");
         assert!(!body.contains("data-track"), "{body}");
         assert!(!body.contains("Buy"), "{body}");
+    }
+
+    // ── relative image URLs ───────────────────────────────────────────────────
+
+    const RELATIVE_IMGS: &str = r#"<div id="body"><p>Text <a href="/wiki/Other">link</a></p>
+<img src="//cdn.example.com/a.jpg?x=1&amp;y=2"><img src="/img/b.png"><img src="c.png">
+<img src="https://other.example/d.png"><img src="data:image/png;base64,AAAA"><img src=""></div>"#;
+
+    fn image_urls(article: &Article) -> Vec<String> {
+        Document::fragment(article.html.as_deref().unwrap())
+            .select("img[src]").iter()
+            .map(|img| img.attr("src").unwrap().to_string())
+            .collect()
+    }
+
+    /// Wikipedia writes `src="//upload…"`; the sanitizer drops relative URLs,
+    /// so they must be absolute before it runs.
+    #[tokio::test]
+    async fn selector_extraction_keeps_relative_images() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/wiki/page");
+            then.status(200).body(format!("<html><body>{RELATIVE_IMGS}</body></html>"));
+        });
+        let item = FeedItem { url: server.url("/wiki/page"), title: None, author: None, date: None, content: None };
+        let article = scrape_article(
+            &Http::new(wreq::Client::new()), item, build_sanitizer(), &Semaphore::new(1), LogSink::new("", None),
+            Some(Arc::new(vec!["#body".to_string()])), None,
+        ).await.unwrap();
+        assert_eq!(image_urls(&article), [
+            "http://cdn.example.com/a.jpg?x=1&y=2".to_string(),
+            server.url("/img/b.png"),
+            server.url("/wiki/c.png"),
+            "https://other.example/d.png".to_string(),
+        ]);
+        assert!(!article.html.unwrap().contains("href="), "relative links are still dropped");
+    }
+
+    #[tokio::test]
+    async fn feed_content_keeps_relative_images() {
+        for remove in [None, Some(Arc::new(vec![".ad".to_string()]))] {
+            let item = FeedItem {
+                url: "https://example.com/wiki/page".into(), title: None, author: None, date: None, content: None,
+            };
+            let article = article_from_feed(
+                item, RELATIVE_IMGS.to_string(), build_sanitizer(), &Semaphore::new(1), remove,
+            ).await;
+            assert_eq!(image_urls(&article), [
+                "https://cdn.example.com/a.jpg?x=1&y=2",
+                "https://example.com/img/b.png",
+                "https://example.com/wiki/c.png",
+                "https://other.example/d.png",
+            ]);
+        }
     }
 }
