@@ -78,4 +78,6 @@ You'll see a toast: *"Feedbook is downloading articles..."*. Depending on how ma
 
 - **New articles don't show up in the library.** The launcher script triggers a full re-scan, but if the device was mid-sleep it can occasionally miss. Tap the home screen or reboot the Kobo to force a re-scan.
 
+- **The home or sleep screen shows an old cover.** Feedbook deletes the Kobo's cached cover images of every book it rewrites, so the new cover should appear after the re-scan. With `log = true`, `feedbook.log` says "Cleared cached cover thumbnails" when it did.
+
 - **Cache grows too large.** Feedbook auto-prunes (500 articles per feed, 90-day TTL), so this shouldn't happen in practice. If it does, delete `feedbook.sql` — the next run rebuilds it.

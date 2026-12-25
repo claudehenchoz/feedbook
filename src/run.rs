@@ -1,7 +1,7 @@
 //! Per-feed orchestration: one `run_feed` call processes one feed end to end.
 //!
 //! Steps: conditional feed fetch → new items → article pipeline → cache →
-//! fingerprint skip check → embedded images → cover → EPUB. The decisions
+//! fingerprint skip check → embedded images → cover → EPUB → Kobo thumbnails. The decisions
 //! themselves live in `policy.rs`; this module only gathers inputs and acts.
 //! All DB access stays on this task (the cache connection is `!Send`).
 
@@ -19,6 +19,7 @@ use crate::feed;
 use crate::hostname;
 use crate::model::FeedItem;
 use crate::images;
+use crate::kobo;
 use crate::log::LogSink;
 use crate::model::{Article, CoverIcon, ProcessedImage};
 use crate::pipeline::ArticlePipeline;
@@ -103,6 +104,7 @@ pub async fn run_feed(
     }
     let title = feed.title;
     let kobo = cfg.kobo;
+    let written_path = output_path.clone();
     let span = tracing::info_span!("epub_build");
     tokio::task::spawn_blocking(move || {
         let _enter = span.enter();
@@ -112,6 +114,11 @@ pub async fn run_feed(
     .map_err(|e| AppError::Other(format!("EPUB task panicked: {e}")))??;
 
     log.println(&format!("Written: {}", output_display));
+    match kobo::clear_cover_thumbnails(&written_path) {
+        Ok(0) => {}
+        Ok(_) => log.println("Cleared cached cover thumbnails"),
+        Err(e) => log.eprintln(&format!("Warning: could not clear cached cover thumbnails: {e}")),
+    }
     cache::store_fingerprint(&conn, &cfg.url, &fingerprint, &output_display)?;
 
     Ok(FeedOutcome::Updated { new_articles: scraped.len() })

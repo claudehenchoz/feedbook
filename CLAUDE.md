@@ -39,6 +39,7 @@ main.rs   composition root: tracing setup → config::plan_run → Http::build_c
 run.rs    per feed: conditional GET (etag/last-modified) → new items → pipeline
           → cache::store_scraped → load_articles (limit) → fingerprint skip check
           → embedded images → cover (cached icon + headlines + date) → EPUB
+          → clear Kobo cover thumbnails
 pipeline  ArticlePipeline: scrape each item, then that article's images, bounded concurrency
 ```
 
@@ -54,6 +55,7 @@ pipeline  ArticlePipeline: scrape each item, then that article's images, bounded
 | `cover.rs` | cover design: five layouts picked by feed URL, text setting, indexed canvas, PNG (ADR-0013) |
 | `favicon.rs` | favicon discovery, preparing the icon at its printed size |
 | `epub.rs` | chapter XHTML, Kobo spans, rbook write |
+| `kobo.rs` | on a Kobo: deletes the firmware's cached cover thumbnails of a rewritten book (ADR-0014) |
 | `http.rs` | client configuration, per-host page throttle (`get_throttled`), per-host capped image downloads (`download_capped`) |
 | `policy.rs` | business rules, no I/O: which items to scrape, rebuild decision, fingerprint, output naming |
 | `model.rs` | plain data shared by stages: `FeedItem`, `Article`, `ProcessedImage`, `CoverIcon` |

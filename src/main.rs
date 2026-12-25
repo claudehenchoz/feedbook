@@ -9,6 +9,7 @@ mod feed;
 mod hostname;
 mod http;
 mod images;
+mod kobo;
 mod log;
 mod model;
 mod pipeline;
