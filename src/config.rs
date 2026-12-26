@@ -152,6 +152,9 @@ impl Concurrency {
 pub struct RunPlan {
     /// Feeds to process, in config order. Empty means "nothing to do".
     pub feeds:        Vec<ResolvedFeedConfig>,
+    /// Name and URL of every enabled feed in the config file, whichever were
+    /// selected for this run.
+    pub known_feeds:  Vec<(String, String)>,
     /// SQLite cache shared by all feeds.
     pub db_path:      PathBuf,
     pub concurrency:  Concurrency,
@@ -185,6 +188,12 @@ pub fn plan_run(args: &Args) -> Result<RunPlan, AppError> {
             .collect(),
     };
 
+    let known_feeds = raw.into_iter()
+        .flat_map(|r| &r.feeds)
+        .filter(|f| f.enabled.unwrap_or(true))
+        .map(|f| (merge(args, &defaults, f, &config_dir).display_name(), f.url.clone()))
+        .collect();
+
     let dbpath = args.dbpath.clone()
         .or_else(|| defaults.dbpath.as_deref().map(|p| resolve_path(p, &config_dir).display().to_string()));
     let db_path = match dbpath {
@@ -201,6 +210,7 @@ pub fn plan_run(args: &Args) -> Result<RunPlan, AppError> {
         concurrency:  Concurrency::detect(raw.and_then(|r| r.concurrency.as_ref())),
         db_path,
         feeds,
+        known_feeds,
     })
 }
 
@@ -314,6 +324,7 @@ mod tests {
             feed_content: None,
             report_times: None,
             log: None,
+            kobo_ui: false,
             trace: None,
         }
     }
@@ -485,11 +496,20 @@ mod tests {
             [[feeds]]
             url = "https://a.example/feed"
             limit = 7
+            [[feeds]]
+            url = "https://b.example/feed"
+            name = "B"
+            [[feeds]]
+            url = "https://c.example/feed"
+            enabled = false
         "#));
         args.url = Some("https://a.example/feed".to_string());
         let plan = plan_run(&args).unwrap();
         assert_eq!(plan.feeds.len(), 1);
         assert_eq!(plan.feeds[0].limit, Some(7));
+        let known: Vec<&str> = plan.known_feeds.iter().map(|(_, url)| url.as_str()).collect();
+        assert_eq!(known, ["https://a.example/feed", "https://b.example/feed"]);
+        assert_eq!(plan.known_feeds[1].0, "B");
     }
 
     #[test]

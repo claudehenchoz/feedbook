@@ -24,20 +24,24 @@ use crate::log::LogSink;
 use crate::model::{Article, CoverIcon, ProcessedImage};
 use crate::pipeline::ArticlePipeline;
 use crate::policy;
+use crate::progress::{FeedProgress, Stage};
 
 pub enum FeedOutcome {
-    Updated { new_articles: usize },
-    Skipped,
+    Updated { new_articles: usize, missed: usize, new_book: bool },
+    Skipped { missed: usize },
 }
+// `missed`: new articles that could not be downloaded; the next run tries again.
 
 pub async fn run_feed(
     cfg: &ResolvedFeedConfig,
     db_path: &Path,
     client: &wreq::Client,
     log: LogSink,
+    progress: &FeedProgress,
     concurrency: Concurrency,
     cpu_sem: &tokio::sync::Semaphore,
 ) -> Result<FeedOutcome, AppError> {
+    progress.set(Stage::Checking);
     let mut conn = cache::open_db(db_path)?;
     cache::prune_feed(&conn, &cfg.url)?;
 
@@ -48,11 +52,12 @@ pub async fn run_feed(
     let to_fetch = policy::select_new_items(feed.items, &cache::get_cached_urls(&conn, &cfg.url)?, cfg);
     // With new articles a rebuild is certain, so the cover icon (favicon
     // discovery on a cold cache) is prepared while they download instead of afterwards.
+    let wanted = to_fetch.len();
     let (scraped, early_icon) = if to_fetch.is_empty() {
         (vec![], None)
     } else {
         let cached_images = if cfg.no_images { HashSet::new() } else { cache::get_cached_image_sha1s(&conn)? };
-        let pipeline = ArticlePipeline::new(cfg, client, &log, concurrency, cached_images, cpu_sem);
+        let pipeline = ArticlePipeline::new(cfg, client, &log, progress, concurrency, cached_images, cpu_sem);
         let (scraped, icon) = tokio::join!(
             pipeline.run(to_fetch),
             cover_icon(&conn, client, cfg, feed.link.as_deref(), &log),
@@ -63,6 +68,17 @@ pub async fn run_feed(
         let _span = tracing::info_span!("db_inserts").entered();
         cache::store_scraped(&mut conn, &cfg.url, &scraped)?;
     }
+    let missed = wanted - scraped.len();
+    // Only now: had the validators been stored before the articles, a run that
+    // was stopped or lost its connection would get "not modified" next time and
+    // never fetch the rest.
+    if let Some(mut headers) = feed.new_headers {
+        if missed > 0 {
+            headers.etag = None;
+            headers.last_modified = None;
+        }
+        cache::store_feed_headers(&conn, &cfg.url, &headers)?;
+    }
 
     // ── Decide whether the EPUB needs rebuilding ─────────────────────────────
     let articles = {
@@ -71,7 +87,7 @@ pub async fn run_feed(
     };
     if articles.is_empty() {
         log.println("No articles found.");
-        return Ok(FeedOutcome::Skipped);
+        return Ok(FeedOutcome::Skipped { missed });
     }
 
     let output_path = policy::output_path(cfg, &feed.title);
@@ -81,9 +97,11 @@ pub async fn run_feed(
         let previous = cache::get_fingerprint(&conn, &cfg.url)?;
         if let Some(prev_path) = policy::up_to_date_output(previous, &fingerprint, |p| Path::new(p).exists()) {
             log.println(&format!("Unchanged, skipping rebuild: {}", prev_path));
-            return Ok(FeedOutcome::Skipped);
+            return Ok(FeedOutcome::Skipped { missed });
         }
     }
+
+    progress.set(Stage::Building);
 
     // ── Assemble and write ───────────────────────────────────────────────────
     let epub_images = load_epub_images(&conn, cfg, &articles)?;
@@ -105,6 +123,7 @@ pub async fn run_feed(
     let title = feed.title;
     let kobo = cfg.kobo;
     let written_path = output_path.clone();
+    let new_book = !output_path.exists();
     let span = tracing::info_span!("epub_build");
     tokio::task::spawn_blocking(move || {
         let _enter = span.enter();
@@ -121,7 +140,7 @@ pub async fn run_feed(
     }
     cache::store_fingerprint(&conn, &cfg.url, &fingerprint, &output_display)?;
 
-    Ok(FeedOutcome::Updated { new_articles: scraped.len() })
+    Ok(FeedOutcome::Updated { new_articles: scraped.len(), missed, new_book })
 }
 
 /// What we know about the feed after a conditional GET: fresh data on 200,
@@ -132,6 +151,8 @@ struct FeedState {
     link:         Option<String>,
     items:        Vec<FeedItem>,
     not_modified: bool,
+    /// To be stored once the articles are.
+    new_headers:  Option<cache::FeedHeaders>,
 }
 
 async fn fetch_feed_state(conn: &Db, client: &wreq::Client, cfg: &ResolvedFeedConfig) -> Result<FeedState, AppError> {
@@ -145,19 +166,20 @@ async fn fetch_feed_state(conn: &Db, client: &wreq::Client, cfg: &ResolvedFeedCo
 
     Ok(match fetched.feed {
         Some(data) => {
-            cache::store_feed_headers(conn, &cfg.url, &cache::FeedHeaders {
+            let new_headers = Some(cache::FeedHeaders {
                 etag:          fetched.etag.or_else(|| cached_etag.map(str::to_owned)),
                 last_modified: fetched.last_modified.or_else(|| cached_lm.map(str::to_owned)),
                 feed_title:    Some(data.title.clone()),
                 feed_date:     data.date,
                 feed_link:     data.link.clone(),
-            })?;
+            });
             FeedState {
                 title: cfg.name.clone().unwrap_or(data.title),
                 date:  data.date,
                 link:  data.link,
                 items: data.items,
                 not_modified: false,
+                new_headers,
             }
         }
         None => FeedState {
@@ -168,6 +190,7 @@ async fn fetch_feed_state(conn: &Db, client: &wreq::Client, cfg: &ResolvedFeedCo
             link: cached.as_ref().and_then(|h| h.feed_link.clone()),
             items: vec![],
             not_modified: true,
+            new_headers: None,
         },
     })
 }
@@ -254,4 +277,66 @@ async fn draw_cover(cfg: &ResolvedFeedConfig, articles: &[Article], icon: CoverI
     .await
     .ok()?
     .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::progress::Board;
+    use httpmock::prelude::*;
+
+    /// Regression: the feed's ETag used to be stored before its articles were
+    /// downloaded, so articles missed once were never fetched again.
+    #[tokio::test]
+    async fn validators_are_kept_only_when_no_article_was_missed() {
+        let server = MockServer::start();
+        let feed_of = |article_url: &str| format!(
+            r#"<rss version="2.0"><channel><title>T</title><item><title>A</title><link>{article_url}</link></item></channel></rss>"#
+        );
+        server.mock(|when, then| {
+            when.method(GET).path("/lost");
+            // Nothing listens on port 1.
+            then.status(200).header("ETag", "\"v1\"").body(feed_of("http://127.0.0.1:1/a"));
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/good");
+            then.status(200).header("ETag", "\"v1\"").body(feed_of(&server.url("/a")));
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/a");
+            then.status(200).body("<html><body><article><p>Text.</p></article></body></html>");
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("cache.sql");
+        for (path, expected_missed, expected_etag) in [("/lost", 1, None), ("/good", 0, Some("\"v1\""))] {
+            let cfg = ResolvedFeedConfig {
+                url: server.url(path),
+                name: None,
+                limit: None,
+                force: false,
+                no_images: true,
+                max_image_width: 460,
+                kobo: true,
+                outfolder: Some(dir.path().display().to_string()),
+                content_selectors: Some(vec!["article".to_string()]),
+                remove_selectors: None,
+                feed_content: false,
+                report_times: false,
+            };
+            // Known to have no icon, or favicon discovery would go to the network.
+            cache::store_cover(&cache::open_db(&db_path).unwrap(), &format!("icon|{}", cfg.url), 0, 0, &[]).unwrap();
+            let board = Board::new(["T".to_string()]);
+            let outcome = run_feed(
+                &cfg, &db_path, &wreq::Client::new(), LogSink::new("", None), &board.feed(0),
+                Concurrency { feeds: 1, articles: 1, images: 1 }, &tokio::sync::Semaphore::new(1),
+            ).await.unwrap();
+            let missed = match outcome {
+                FeedOutcome::Updated { missed, .. } | FeedOutcome::Skipped { missed } => missed,
+            };
+            assert_eq!(missed, expected_missed, "{path}");
+            let headers = cache::get_feed_headers(&cache::open_db(&db_path).unwrap(), &cfg.url).unwrap().unwrap();
+            assert_eq!(headers.etag.as_deref(), expected_etag, "{path}");
+        }
+    }
 }

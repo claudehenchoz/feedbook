@@ -7,9 +7,9 @@ Status: accepted (2026-11-28)
 
 | layer | modules | rule |
 |---|---|---|
-| 0 foundation | cli, error, hostname, log, model, profile, sanitize | no knowledge of I/O systems (sanitize/hostname are pure) |
-| 1 services | cache (SQLite), config (file + CLI), cover, epub, feed, http, images, kobo, scraper | each wraps one external system or format |
-| 2 orchestration | pipeline, run | sequence services for one feed; nothing depends on them but main |
+| 0 foundation | cli, error, hostname, log, model, profile, progress, sanitize | no knowledge of I/O systems (sanitize/hostname are pure) |
+| 1 services | cache (SQLite), config (file + CLI), cover, epub, feed, http, images, kobo, nickel, scraper | each wraps one external system or format |
+| 2 orchestration | kobo_ui, pipeline, run | sequence services for one feed, or the dialogs around a run; nothing depends on them but main |
 
 `main.rs` is the composition root above all layers.
 
@@ -35,6 +35,6 @@ already cover the services, so traits would be shallow pass-through layers.
   on (font/PNG encoding, task panics, missing data dir).
 
 ## Not applicable (recorded for completeness of the map)
-- UI/design system: CLI only. The EPUB "design system" is `epub.rs::STYLESHEET` plus the
+- UI/design system: the CLI, and on a Kobo Nickel's own dialogs (ADR-0015). The EPUB "design system" is `epub.rs::STYLESHEET` plus the
   cover layout constants in `cover.rs` — each defined once.
 - Auth/permissions: none; feedbook only performs anonymous outbound GETs and local file writes.

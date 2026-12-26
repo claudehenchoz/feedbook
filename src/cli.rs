@@ -59,6 +59,11 @@ pub struct Args {
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub log: Option<bool>,
 
+    /// On a Kobo: show progress and results in dialogs (needs NickelDBus), add
+    /// new books to the library and list the feeds in NickelMenu
+    #[arg(long)]
+    pub kobo_ui: bool,
+
     /// Write a Chrome/Perfetto trace JSON to this path (open at https://ui.perfetto.dev/)
     #[arg(long)]
     pub trace: Option<String>,

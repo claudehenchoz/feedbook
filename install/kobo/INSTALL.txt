@@ -13,6 +13,7 @@ Prerequisites:
 
 2. Drag the .adds folder from this zip onto the root of the Kobo,
    merging with the existing .adds folder if NickelMenu created one.
+   When updating Feedbook, keep your own .adds/feedbook/feedbook.toml.
 
 3. (Optional) Edit .adds/feedbook/feedbook.toml on the Kobo to add
    the feeds you want.
@@ -20,8 +21,9 @@ Prerequisites:
 4. Safely eject. Connect the Kobo to Wi-Fi.
 
 5. Tap the NickelMenu icon (bottom-right of the home screen), then
-   tap Feedbook. A toast confirms it started; another confirms when
-   it's done. New KEPUBs appear in the _feedbook collection.
+   tap "Update all feeds". A window shows the progress of each feed.
+   New books appear in My Books. After the first run, the menu also
+   has an entry for each single feed.
 
 Full guide (config keys, troubleshooting, custom selectors):
   https://github.com/claudehenchoz/feedbook/blob/master/README.kobo.md

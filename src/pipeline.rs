@@ -13,6 +13,7 @@ use crate::http::Http;
 use crate::images::{self, ImageRef};
 use crate::log::LogSink;
 use crate::model::{Article, ProcessedImage};
+use crate::progress::{FeedProgress, Stage};
 use crate::sanitize;
 use crate::scraper;
 
@@ -24,6 +25,7 @@ pub struct ArticlePipeline<'a> {
     /// Per-feed throttle: requests to one host within this feed are spaced.
     http:              Http,
     log:               &'a LogSink,
+    progress:          &'a FeedProgress,
     concurrency:       Concurrency,
     sanitizer:         Arc<Builder<'static>>,
     /// Run-wide cap on concurrent CPU jobs: article extraction and image
@@ -41,6 +43,7 @@ impl<'a> ArticlePipeline<'a> {
         cfg: &'a ResolvedFeedConfig,
         client: &wreq::Client,
         log: &'a LogSink,
+        progress: &'a FeedProgress,
         concurrency: Concurrency,
         cached_images: HashSet<String>,
         cpu_sem: &'a Semaphore,
@@ -49,6 +52,7 @@ impl<'a> ArticlePipeline<'a> {
             cfg,
             http:              Http::new(client.clone()),
             log,
+            progress,
             concurrency,
             sanitizer:         sanitize::build_sanitizer(),
             cpu_sem,
@@ -62,6 +66,7 @@ impl<'a> ArticlePipeline<'a> {
     /// page could not be fetched at all are dropped; extraction failures are
     /// kept with `html: None` so they are cached and not retried every run.
     pub async fn run(&self, items: Vec<FeedItem>) -> Vec<Scraped> {
+        self.progress.set(Stage::Articles { done: 0, total: items.len() });
         futures::stream::iter(items)
             .map(|item| {
                 let span = tracing::info_span!("article", url = %item.url);
@@ -90,9 +95,16 @@ impl<'a> ArticlePipeline<'a> {
         let label = article.as_ref().and_then(|a| a.title.as_deref()).unwrap_or(&item_url);
         self.log.println(&format!("Article: {}", label));
 
-        let article = article?;
-        let images = self.download_images(&article).await;
-        Some((article, images))
+        let label = label.to_string();
+        let scraped = match article {
+            Some(article) => {
+                let images = self.download_images(&article).await;
+                Some((article, images))
+            }
+            None => None,
+        };
+        self.progress.article_done(&label);
+        scraped
     }
 
     async fn download_images(&self, article: &Article) -> Vec<ProcessedImage> {

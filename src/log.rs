@@ -66,6 +66,8 @@ impl LogSink {
         {
             let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
             let _ = writeln!(f, "[{ts}] {line}");
+            // The last lines before a crash or a flat battery matter most.
+            let _ = f.flush();
         }
     }
 }
