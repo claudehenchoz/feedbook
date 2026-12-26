@@ -135,6 +135,7 @@ Every config key has a matching flag. CLI flags override everything.
 | `--remove-selectors`  | Space-separated list of selectors                                        |
 | `--feed-content`      | Use article HTML embedded in the feed instead of scraping                |
 | `--report-times`      | Print timing info per stage                                              |
+| `--kobo-ui`           | On a Kobo: progress in dialogs, library rescan, feeds in NickelMenu      |
 | `--log`               | Write `feedbook.log` next to the binary                                  |
 
 ### Examples

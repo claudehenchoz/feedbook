@@ -46,6 +46,7 @@ pub async fn fetch_feed(
         return Ok(FetchOutcome { feed: None, etag, last_modified });
     }
 
+    let status = response.status();
     let bytes = response.bytes().await?;
     let feed_parse_span = tracing::info_span!("feed_parse");
     let feed = tokio::task::spawn_blocking(move || {
@@ -54,7 +55,8 @@ pub async fn fetch_feed(
     })
     .await
     .map_err(|e| AppError::Other(format!("Parse task panicked: {e}")))?
-    .map_err(|e| AppError::Feed(e.to_string()))?;
+    // An error page is no feed, but its status says more than the parser does.
+    .map_err(|e| if status.is_success() { AppError::Feed(e.to_string()) } else { AppError::Status(status.as_u16()) })?;
 
     let feed_title = feed
         .title

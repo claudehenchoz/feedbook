@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use rbook::epub::{Epub, EpubChapter};
 use crate::error::AppError;
+use crate::hostname;
 use crate::images;
 use crate::model::{Article, ProcessedImage};
 
@@ -130,6 +131,19 @@ fn escape_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// "By Ada · 20 December 2026 · example.com", without the parts nobody knows.
+fn byline(article: &Article) -> String {
+    let host = hostname::host(&article.url);
+    let source = host.as_deref().map_or(article.url.as_str(), |h| h.strip_prefix("www.").unwrap_or(h));
+    let link = format!("<a href=\"{}\">{}</a>", escape_html(&article.url), escape_html(source));
+    let author = article.author.as_deref().map(str::trim).filter(|a| !a.is_empty());
+    [
+        author.map(|a| format!("By {}", escape_html(a))),
+        article.date.map(|d| d.format("%-d %B %Y").to_string()),
+        Some(link),
+    ].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
 fn build_chapter_xhtml(
     article: &Article,
     epub_images: &HashMap<String, ProcessedImage>,
@@ -137,11 +151,6 @@ fn build_chapter_xhtml(
     kobo: bool,
 ) -> String {
     let title = article.title.as_deref().unwrap_or("Untitled");
-    let author = article.author.as_deref().unwrap_or("Unknown");
-    let date = article
-        .date
-        .map(|d| d.format("%Y-%m-%d").to_string())
-        .unwrap_or_default();
 
     let html_body = match article.html.as_deref() {
         None | Some("") => String::new(),
@@ -174,7 +183,7 @@ fn build_chapter_xhtml(
 <body>
   <div class="article-header">
     <h1 class="article-title">{title}</h1>
-    <p class="article-meta">By {author} | {date} | <a href="{url}">{url_text}</a></p>
+    <p class="article-meta">{byline}</p>
   </div>
   <div class="article-body">
     {html_body}
@@ -182,10 +191,7 @@ fn build_chapter_xhtml(
 </body>
 </html>"#,
         title = escape_html(title),
-        author = escape_html(author),
-        date = escape_html(&date),
-        url = escape_html(&article.url),
-        url_text = escape_html(&article.url),
+        byline = byline(article),
         html_body = html_body,
     );
     if kobo {
@@ -246,15 +252,22 @@ pub fn build_epub(
         builder = builder.resource((img.filename.as_str(), img.data.as_slice()));
     }
 
+    // Written elsewhere first: the old book may be open on the reader right now,
+    // and an interrupted run must not leave half a book.
+    let mut unfinished = output_path.as_os_str().to_owned();
+    unfinished.push(".part");
+    let unfinished = PathBuf::from(unfinished);
     {
         let _span = tracing::info_span!("epub_zip_write").entered();
         builder
             .chapter(all_chapters)
             .write()
             .compression(1)
-            .save(output_path)
+            .save(&unfinished)
             .map_err(|e| AppError::Epub(e.to_string()))?;
     }
+    std::fs::OpenOptions::new().write(true).open(&unfinished)?.sync_all()?;
+    std::fs::rename(&unfinished, output_path)?;
 
     Ok(())
 }
@@ -322,6 +335,16 @@ mod tests {
         assert!(xhtml.contains("Test Author"), "missing author");
     }
 
+    #[test]
+    fn byline_leaves_out_unknown_parts() {
+        let mut article = make_article("https://www.example.com/a?b=1&c=2", "T");
+        let link = r#"<a href="https://www.example.com/a?b=1&amp;c=2">example.com</a>"#;
+        assert_eq!(byline(&article), format!("By Test Author · 15 January 2024 · {link}"));
+        article.author = Some(" ".to_string());
+        article.date = None;
+        assert_eq!(byline(&article), link);
+    }
+
     // ── build_epub ────────────────────────────────────────────────────────────
 
     #[test]
@@ -333,6 +356,17 @@ mod tests {
         assert!(result.is_ok(), "build_epub failed: {:?}", result);
         assert!(output.exists(), "EPUB file was not created");
         assert!(output.metadata().unwrap().len() > 0, "EPUB file is empty");
+    }
+
+    #[test]
+    fn build_epub_replaces_the_old_book_and_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("test.epub");
+        std::fs::write(&output, b"old").unwrap();
+        let articles = vec![make_article("https://example.com/1", "Article One")];
+        build_epub("Test Feed", &articles, &HashMap::new(), None, &output, false).unwrap();
+        assert!(std::fs::read(&output).unwrap().starts_with(b"PK"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

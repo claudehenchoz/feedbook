@@ -1,1 +1,1 @@
-menu_item :main :Feedbook :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/feedbook/run.sh
+menu_item :main :Update all feeds :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/feedbook/run.sh

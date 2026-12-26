@@ -64,7 +64,7 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("cli",      &[]),
     ("config",   &["cli", "error", "hostname"]),
     ("cover",    &["error", "model"]),
-    ("epub",     &["error", "images", "model"]),
+    ("epub",     &["error", "hostname", "images", "model"]),
     ("error",    &[]),
     ("favicon",  &["hostname", "model"]),
     ("feed",     &["error", "model", "profile"]),
@@ -72,12 +72,15 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("http",     &["hostname", "profile"]),
     ("images",   &["http", "log", "model", "profile"]),
     ("kobo",     &[]),
+    ("kobo_ui",  &["nickel", "progress"]),
     ("log",      &[]),
     ("model",    &[]),
-    ("pipeline", &["config", "http", "images", "log", "model", "sanitize", "scraper"]),
+    ("nickel",   &[]),
+    ("pipeline", &["config", "http", "images", "log", "model", "progress", "sanitize", "scraper"]),
     ("policy",   &["config", "model"]),
     ("profile",  &[]),
-    ("run",      &["cache", "config", "cover", "epub", "error", "favicon", "feed", "hostname", "images", "kobo", "log", "model", "pipeline", "policy"]),
+    ("progress", &[]),
+    ("run",      &["cache", "config", "cover", "epub", "error", "favicon", "feed", "hostname", "images", "kobo", "log", "model", "pipeline", "policy", "progress"]),
     ("sanitize", &[]),
     ("scraper",  &["http", "log", "model", "profile", "sanitize"]),
 ];
@@ -106,11 +109,11 @@ fn module_dependencies_match_declared_graph() {
 /// ADR-0011: layers. A module may depend on its own layer or lower, never higher.
 ///   0 foundation    — plain data, pure helpers, cross-cutting sinks
 ///   1 services      — one external system or format each (HTTP, SQLite, feed, HTML, images, favicon, cover, EPUB, Kobo storage, config file)
-///   2 orchestration — sequencing of services for one feed
+///   2 orchestration — sequencing of services for one feed, and the on-device UI around a run
 const LAYERS: &[(&str, u8)] = &[
-    ("cli", 0), ("error", 0), ("hostname", 0), ("log", 0), ("model", 0), ("profile", 0), ("sanitize", 0),
-    ("cache", 1), ("config", 1), ("policy", 1), ("cover", 1), ("epub", 1), ("favicon", 1), ("feed", 1), ("http", 1), ("images", 1), ("kobo", 1), ("scraper", 1),
-    ("pipeline", 2), ("run", 2),
+    ("cli", 0), ("error", 0), ("hostname", 0), ("log", 0), ("model", 0), ("profile", 0), ("progress", 0), ("sanitize", 0),
+    ("cache", 1), ("config", 1), ("policy", 1), ("cover", 1), ("epub", 1), ("favicon", 1), ("feed", 1), ("http", 1), ("images", 1), ("kobo", 1), ("nickel", 1), ("scraper", 1),
+    ("kobo_ui", 2), ("pipeline", 2), ("run", 2),
 ];
 
 fn layer(module: &str) -> u8 {

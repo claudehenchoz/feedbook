@@ -1,6 +1,6 @@
 # Running Feedbook on Kobo
 
-Install Feedbook as a NickelMenu item and generate KEPUBs from RSS/Atom feeds directly on-device — no computer needed after setup. Tap a menu item, wait a few seconds, and your reader fills with fresh articles.
+Install Feedbook as a NickelMenu item and generate KEPUBs from RSS/Atom feeds directly on-device — no computer needed after setup. Tap a menu item, watch the progress feed by feed, and your reader fills with fresh articles.
 
 ## Prerequisites
 
@@ -10,7 +10,7 @@ Install Feedbook as a NickelMenu item and generate KEPUBs from RSS/Atom feeds di
 
     b. Don't proceed until NickelMenu is working (you should see its menu entries in the Kobo UI).
 
-2. Once NickelMenu is installed, also install **NickelDBus**. It's a tool that will be invisible, but that will allow Feedbook to draw messages on screen and trigger a library refresh.
+2. Once NickelMenu is installed, also install **NickelDBus**. It's a tool that will be invisible, but that will allow Feedbook to show its progress on screen and trigger a library refresh.
 
     a. Install it from here: <https://shermp.github.io/NickelDBus/>
 
@@ -27,12 +27,14 @@ Grab `feedbook-kobo-*.zip` from the [Releases page](../../releases) and unpack i
     feedbook.toml     ← default config
     run.sh            ← launcher script
   nm/
-    feedbook          ← NickelMenu entry
+    feedbook          ← NickelMenu entry "Update all feeds"
 ```
 
 ### 2. Copy to the Kobo
 
 Connect the Kobo via USB. It mounts as a disk. Drag the `.adds/` folder from the zip onto the root of the Kobo, merging with the existing `.adds/` directory if NickelMenu created one.
+
+**Updating from an earlier version?** Copy everything except `feedbook.toml`, or your own feeds are replaced by the example.
 
 ### 3. Edit the config (optional but likely)
 
@@ -64,19 +66,37 @@ If you edit files on Windows, make sure your editor saves with **Unix (LF) line 
 
 Safely eject the Kobo and wait for the library re-scan to finish.
 
-1. Make sure the Kobo is on Wi-Fi — Feedbook needs network access for feeds, articles, images, and favicons.
+1. Turn on Wi-Fi. If the Kobo isn't connected, Feedbook asks it to connect.
 2. Tap the NickelMenu icon (bottom-right of the home screen).
-3. Tap **Feedbook**.
+3. Tap **Update all feeds**.
 
-You'll see a toast: *"Feedbook is downloading articles..."*. Depending on how many feeds and new articles you have, it takes a few seconds to a couple of minutes. When it finishes, another toast confirms success and the Kobo re-scans its library — new KEPUBs appear in the `_feedbook` collection.
+A window lists all your feeds and what each one is doing: how many articles are downloaded, how many were new, or why it failed. Depending on how many feeds and new articles you have, an update takes a few seconds to a couple of minutes.
+
+- **Hide** (or the cross) closes the window while the update goes on, so you can keep reading. A short message tells you when it is done. To see the window again, tap the menu item again.
+- **Stop** ends the update. Feeds that were already finished keep their new articles.
+- When some feeds failed, **Try again** repeats only those.
+
+New books show up in **My Books**. An open book stays open.
+
+#### Updating a single feed
+
+After the first run, the NickelMenu also has an entry for each feed, such as **Update Hacker News**. They follow `feedbook.toml`: if you add, rename or disable feeds, the menu changes with the next run. It lists the first 20 feeds, in the order of the file; short `name`s look best.
+
+The entries are in `.adds/nm/feedbook-feeds`, which Feedbook overwrites. `.adds/nm/feedbook`, with the entry for all feeds, is yours to edit.
 
 ## Troubleshooting
 
 - **Nothing happens when you tap the menu item.** Make sure `run.sh` has Unix line endings and that the binary at `.adds/feedbook/feedbook` is the ARM musl build, not an x86 one. On your computer: `file feedbook` should report `ARM, EABI5`.
 
-- **Toast says "Feedbook failed to update".** Confirm Wi-Fi is connected and your feed URLs are reachable. Enable `log = true` in `[defaults]` and re-run — `feedbook.log` next to the binary will show what went wrong.
+- **"Feedbook could not start".** The window says why; usually it is a typo in `feedbook.toml`, with its line number.
 
-- **New articles don't show up in the library.** The launcher script triggers a full re-scan, but if the device was mid-sleep it can occasionally miss. Tap the home screen or reboot the Kobo to force a re-scan.
+- **A feed shows an error.** "No connection" and "Timed out" often pass: tap **Try again**. "HTTP error 404" or "Not a feed" mean that the `url` is wrong or the site has moved its feed. For details, set `log = true` in `[defaults]` and re-run; they are in `feedbook.log` next to the binary.
+
+- **"Feedbook stopped unexpectedly".** Please report this with the number in the message and `feedbook.log`.
+
+- **Nothing appears, but new books arrive.** NickelDBus is missing; see [Prerequisites](#prerequisites).
+
+- **New articles don't show up in the library.** Feedbook asks the Kobo to look for new books, but if the device was mid-sleep it can occasionally miss that. Tap the home screen or reboot the Kobo to force a re-scan.
 
 - **The home or sleep screen shows an old cover.** Feedbook deletes the Kobo's cached cover images of every book it rewrites, so the new cover should appear after the re-scan. With `log = true`, `feedbook.log` says "Cleared cached cover thumbnails" when it did.
 
