@@ -6,6 +6,11 @@ Turn any RSS or Atom feed into a clean, readable EPUB. Point it at a feed URL an
 - **On a Kobo?** See [Running Feedbook on Kobo](README.kobo.md).
 - **On a Kindle?** See [Running Feedbook on Kindle](README.kindle.md).
 
+<p align="center">
+  <a href="README.kobo.md"><img src="docs/images/kobo-progress.png" alt="Feedbook on a Kobo, updating six feeds: a window shows the progress of each feed and a bar for the whole update" width="420"></a><br>
+  <em>Feedbook updating its feeds directly on a Kobo</em>
+</p>
+
 ## Quickstart
 
 ### 1. Install

@@ -72,6 +72,11 @@ Safely eject the Kobo and wait for the library re-scan to finish.
 
 A window lists all your feeds and what each one is doing: how many articles are downloaded, how many were new, or why it failed. Depending on how many feeds and new articles you have, an update takes a few seconds to a couple of minutes.
 
+<p align="center">
+  <img src="docs/images/kobo-progress.png" alt="The progress window: one row per feed, a progress bar, and the buttons Hide and Stop" width="380">
+  <img src="docs/images/kobo-result.png" alt="The result window: new articles per feed, one feed that timed out, and the buttons Done and Try again" width="380">
+</p>
+
 - **Hide** (or the cross) closes the window while the update goes on, so you can keep reading. A short message tells you when it is done. To see the window again, tap the menu item again.
 - **Stop** ends the update. Feeds that were already finished keep their new articles.
 - When some feeds failed, **Try again** repeats only those.
@@ -81,6 +86,10 @@ New books show up in **My Books**. An open book stays open.
 #### Updating a single feed
 
 After the first run, the NickelMenu also has an entry for each feed, such as **Update Hacker News**. They follow `feedbook.toml`: if you add, rename or disable feeds, the menu changes with the next run. It lists the first 20 feeds, in the order of the file; short `name`s look best.
+
+<p align="center">
+  <img src="docs/images/kobo-menu.png" alt="The NickelMenu with Update all feeds and an entry for each feed" width="380">
+</p>
 
 The entries are in `.adds/nm/feedbook-feeds`, which Feedbook overwrites. `.adds/nm/feedbook`, with the entry for all feeds, is yours to edit.
 
