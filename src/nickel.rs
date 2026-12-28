@@ -1,6 +1,7 @@
 //! Talks to Nickel, the Kobo's own user interface, through NickelDBus' `qndb`
 //! command: toasts, dialogs, Wi-Fi and library rescans. Failing calls are not
-//! errors; the update matters more than the messages about it.
+//! errors; the update matters more than the messages about it. Only the covers
+//! Nickel holds in memory are dropped with a signal instead (ADR-0014).
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -38,7 +39,8 @@ pub async fn toast(text: &str) {
 }
 
 /// Lets Nickel find new and changed books. This leaves an open book and our
-/// dialog on the screen, but the home screen keeps its old number of books.
+/// dialog on the screen, but the home screen keeps its old covers and number of
+/// books.
 pub async fn rescan_library() {
     call_and_wait("pfmRescanBooks", &["pfmDoneProcessing"], RESCAN_TIMEOUT).await;
 }
@@ -49,6 +51,66 @@ pub async fn rescan_library() {
 pub async fn rescan_library_fully() {
     rescan_library().await;
     call_and_wait("pfmRescanBooksFull", &["pfmDoneProcessing"], RESCAN_TIMEOUT).await;
+}
+
+/// Makes Nickel drop the cover pictures it holds in memory, which would
+/// otherwise outlive their files. SIGHUP is the firmware's own "low memory"
+/// signal, which empties that cache. Returns whether it was sent.
+#[cfg(target_os = "linux")]
+pub async fn drop_cached_covers() -> bool {
+    // Nickel's signal handler allocates memory, so don't interrupt it at work.
+    for _ in 0..50 {
+        match find_nickel() {
+            None => return false,
+            Some((pid, NickelState::Idle)) => {
+                // SAFETY: kill only takes integers.
+                let sent = unsafe { libc::kill(pid, libc::SIGHUP) } == 0;
+                // It takes 50 ms until the cache is empty.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                return sent;
+            }
+            Some((_, NickelState::Busy)) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn drop_cached_covers() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NickelState {
+    Idle,
+    Busy,
+}
+
+/// `None` also if this Nickel doesn't handle SIGHUP, which would then end it.
+#[cfg(target_os = "linux")]
+fn find_nickel() -> Option<(libc::pid_t, NickelState)> {
+    std::fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
+        let pid = entry.file_name().to_str()?.parse().ok()?;
+        let status = std::fs::read_to_string(entry.path().join("status")).ok()?;
+        Some((pid, parse_status(&status)?))
+    })
+}
+
+/// Reads a `/proc/<pid>/status`, whose state is that of the main thread.
+#[cfg(target_os = "linux")]
+fn parse_status(status: &str) -> Option<NickelState> {
+    let field = |name: &str| {
+        status.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')).map(str::trim)
+    };
+    if field("Name")? != "nickel" {
+        return None;
+    }
+    let caught = u64::from_str_radix(field("SigCgt")?, 16).ok()?;
+    if caught & (1 << (libc::SIGHUP - 1)) == 0 {
+        return None;
+    }
+    Some(if field("State")?.starts_with('S') { NickelState::Idle } else { NickelState::Busy })
 }
 
 /// Whether a book is open, perhaps below a dialog.
@@ -137,5 +199,18 @@ mod tests {
         assert_eq!(parse_answer("dlgConfirmResult 0\n"), Some(Answer::Dismiss));
         assert_eq!(parse_answer("dlgConfirmResult"), None);
         assert_eq!(parse_answer(""), None);
+    }
+
+    /// Values from a Libra H2O with firmware 4.38.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_nickel_that_handles_the_signal_gets_it() {
+        let status = |name: &str, state: &str, caught: &str| {
+            parse_status(&format!("Name:\t{name}\nState:\t{state}\nSigCgt:\t{caught}\n"))
+        };
+        assert_eq!(status("nickel", "S (sleeping)", "00000001800184e9"), Some(NickelState::Idle));
+        assert_eq!(status("nickel", "R (running)", "00000001800184e9"), Some(NickelState::Busy));
+        assert_eq!(status("nickel", "S (sleeping)", "00000001800184e8"), None);
+        assert_eq!(status("sh", "S (sleeping)", "00000001800184e9"), None);
     }
 }

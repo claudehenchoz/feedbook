@@ -153,8 +153,7 @@ async fn run_on_kobo(args: &Args, profile: &profile::ProfileHandle) -> Result<()
         let watched = dialog.watch(session.update(&feeds, &board)).await;
         let result = board.snapshot();
         let updated = result.feeds.iter().any(|f| matches!(f.stage, Stage::Updated { .. }));
-        let new_books = result.feeds.iter().any(|f| matches!(f.stage, Stage::Updated { new_book: true, .. }));
-        let rescan_fully = new_books && !nickel::is_reading().await;
+        let rescan_fully = updated && !nickel::is_reading().await;
         if rescan_fully {
             nickel::rescan_library_fully().await;
         }
@@ -250,7 +249,7 @@ impl Session {
         let outcome = match result {
             Ok(outcome) => {
                 progress.set(match outcome {
-                    FeedOutcome::Updated { new_articles, missed, new_book } => Stage::Updated { new_articles, missed, new_book },
+                    FeedOutcome::Updated { new_articles, missed } => Stage::Updated { new_articles, missed },
                     FeedOutcome::Skipped { missed: 0 } => Stage::UpToDate,
                     FeedOutcome::Skipped { .. } => Stage::Failed("Articles failed".to_string()),
                 });

@@ -17,5 +17,13 @@ book's path, and feedbook rewrites the same path, so an old cover can outlive it
   feedbook runs, so it is left alone.
 - **Search all shards** rather than compute them. calibre's hash fits every file checked, but no
   book with a non-ASCII name was among them.
+- **Then empty Nickel's picture cache with SIGHUP.** Nickel also keeps covers in memory
+  (`ImageCache`, keyed by the same `ImageId`), shows those without looking at the files, and even
+  renders new files from them. NickelDBus can't clear it, and neither rescan does. In firmware 4.38
+  SIGHUP means "low memory threshold reached": 50 ms later Nickel empties the cache and carries on.
+  - Only sent if Nickel handles SIGHUP (`SigCgt` in `/proc/<pid>/status`); it would end one that
+    doesn't. Such a device shows the old covers until it is restarted.
+  - Only sent while Nickel's main thread sleeps, because the handler allocates memory.
+- **The home screen keeps its own copies** until the full rescan rebuilds it, see ADR-0015.
 - **Failures are logged and don't fail the feed**; the EPUB is already written.
 - Feeds that are skipped as unchanged keep their thumbnails.

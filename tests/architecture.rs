@@ -80,7 +80,7 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("policy",   &["config", "model"]),
     ("profile",  &[]),
     ("progress", &[]),
-    ("run",      &["cache", "config", "cover", "epub", "error", "favicon", "feed", "hostname", "images", "kobo", "log", "model", "pipeline", "policy", "progress"]),
+    ("run",      &["cache", "config", "cover", "epub", "error", "favicon", "feed", "hostname", "images", "kobo", "log", "model", "nickel", "pipeline", "policy", "progress"]),
     ("sanitize", &[]),
     ("scraper",  &["http", "log", "model", "profile", "sanitize"]),
 ];

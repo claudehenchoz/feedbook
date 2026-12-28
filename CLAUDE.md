@@ -43,7 +43,7 @@ main.rs   composition root: tracing setup → config::plan_run → Http::build_c
 run.rs    per feed: conditional GET (etag/last-modified) → new items → pipeline
           → cache::store_scraped → load_articles (limit) → fingerprint skip check
           → embedded images → cover (cached icon + headlines + date) → EPUB
-          → clear Kobo cover thumbnails
+          → clear Kobo cover thumbnails, on disk and in Nickel
 pipeline  ArticlePipeline: scrape each item, then that article's images, bounded concurrency
 ```
 
@@ -61,7 +61,7 @@ pipeline  ArticlePipeline: scrape each item, then that article's images, bounded
 | `epub.rs` | chapter XHTML, Kobo spans, rbook write |
 | `kobo.rs` | on a Kobo: deletes the firmware's cached cover thumbnails of a rewritten book (ADR-0014), writes the per-feed NickelMenu entries |
 | `kobo_ui.rs` | `--kobo-ui`: progress and result dialogs, single-instance lock, waiting for Wi-Fi (ADR-0015) |
-| `nickel.rs` | NickelDBus (`qndb`): dialogs, toasts, library rescan, Wi-Fi |
+| `nickel.rs` | NickelDBus (`qndb`): dialogs, toasts, library rescan, Wi-Fi; SIGHUP to drop Nickel's in-memory covers (ADR-0014) |
 | `progress.rs` | live status of each feed; written by `run`/`pipeline`, read by `kobo_ui` |
 | `http.rs` | client configuration, per-host page throttle (`get_throttled`), per-host capped image downloads (`download_capped`) |
 | `policy.rs` | business rules, no I/O: which items to scrape, rebuild decision, fingerprint, output naming |

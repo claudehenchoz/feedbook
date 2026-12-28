@@ -9,9 +9,8 @@ pub enum Stage {
     Checking,
     Articles { done: usize, total: usize },
     Building,
-    /// `missed` articles could not be downloaded. `new_book`: the file did not
-    /// exist before.
-    Updated { new_articles: usize, missed: usize, new_book: bool },
+    /// `missed` articles could not be downloaded.
+    Updated { new_articles: usize, missed: usize },
     UpToDate,
     Failed(String),
 }

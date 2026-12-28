@@ -423,12 +423,12 @@ mod tests {
 
     #[test]
     fn results_are_summed_up() {
-        let updated = snapshot(vec![Stage::Updated { new_articles: 1, missed: 0, new_book: false }, Stage::UpToDate]);
+        let updated = snapshot(vec![Stage::Updated { new_articles: 1, missed: 0 }, Stage::UpToDate]);
         assert_eq!((result_title(&updated).as_str(), summary(&updated).as_str()), ("Feeds updated", "1 new article in 1 feed."));
-        let mixed = snapshot(vec![Stage::Updated { new_articles: 3, missed: 0, new_book: false }, Stage::Failed(String::new())]);
+        let mixed = snapshot(vec![Stage::Updated { new_articles: 3, missed: 0 }, Stage::Failed(String::new())]);
         assert_eq!(result_title(&mixed), "Some feeds failed");
         assert_eq!(summary(&mixed), "3 new articles in 1 feed. 1 feed could not be updated.");
-        let rebuilt = snapshot(vec![Stage::Updated { new_articles: 0, missed: 0, new_book: false }]);
+        let rebuilt = snapshot(vec![Stage::Updated { new_articles: 0, missed: 0 }]);
         assert_eq!((result_title(&rebuilt).as_str(), summary(&rebuilt).as_str()), ("Feed updated", "1 book rebuilt, no new articles."));
         let failed = snapshot(vec![Stage::Failed(String::new())]);
         assert_eq!((result_title(&failed).as_str(), summary(&failed).as_str()), ("Update failed", "1 feed could not be updated."));
@@ -438,8 +438,8 @@ mod tests {
 
     #[test]
     fn missed_articles_are_mentioned() {
-        assert_eq!(stage_text(&Stage::Updated { new_articles: 17, missed: 3, new_book: false }), "✓ 17 new, 3 failed");
-        assert_eq!(stage_text(&Stage::Updated { new_articles: 17, missed: 0, new_book: false }), "✓ 17 new");
+        assert_eq!(stage_text(&Stage::Updated { new_articles: 17, missed: 3 }), "✓ 17 new, 3 failed");
+        assert_eq!(stage_text(&Stage::Updated { new_articles: 17, missed: 0 }), "✓ 17 new");
     }
 
     #[test]

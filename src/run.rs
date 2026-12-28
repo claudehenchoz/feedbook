@@ -22,12 +22,13 @@ use crate::images;
 use crate::kobo;
 use crate::log::LogSink;
 use crate::model::{Article, CoverIcon, ProcessedImage};
+use crate::nickel;
 use crate::pipeline::ArticlePipeline;
 use crate::policy;
 use crate::progress::{FeedProgress, Stage};
 
 pub enum FeedOutcome {
-    Updated { new_articles: usize, missed: usize, new_book: bool },
+    Updated { new_articles: usize, missed: usize },
     Skipped { missed: usize },
 }
 // `missed`: new articles that could not be downloaded; the next run tries again.
@@ -138,9 +139,13 @@ pub async fn run_feed(
         Ok(_) => log.println("Cleared cached cover thumbnails"),
         Err(e) => log.eprintln(&format!("Warning: could not clear cached cover thumbnails: {e}")),
     }
+    // Even if there were no files: the pictures in memory outlive them.
+    if kobo::on_device() && !new_book {
+        nickel::drop_cached_covers().await;
+    }
     cache::store_fingerprint(&conn, &cfg.url, &fingerprint, &output_display)?;
 
-    Ok(FeedOutcome::Updated { new_articles: scraped.len(), missed, new_book })
+    Ok(FeedOutcome::Updated { new_articles: scraped.len(), missed })
 }
 
 /// What we know about the feed after a conditional GET: fresh data on 200,

@@ -22,10 +22,10 @@ end, which cuts off after a few feeds. An update takes minutes, and it was all f
 - **Single feeds are NickelMenu entries**, written to `.adds/nm/feedbook-feeds` at each start.
   NickelMenu rereads its files when they change. The kit's own entry, `nm/feedbook`, is never
   touched, so users can edit it. The entries are ordinary `--url` runs.
-- **`pfmRescanBooks` rather than `pfmRescanBooksFull`**, and only if a book was written. It finds
-  new and changed books too (checked on firmware 4.38), but leaves an open book and the dialog alone.
-  Only the number of books on the home screen stays as it was, so after the first book of a feed
-  the full rescan follows (it counts only books already imported), unless the user is reading.
+- **`pfmRescanBooks`, then `pfmRescanBooksFull`**, and only if a book was written. The first finds
+  new and changed books (checked on firmware 4.38), but the home screen keeps its old covers and
+  number of books until the full rescan rebuilds it (which counts only books already imported).
+  The full one closes an open book, so it is left out while the user is reading.
 - **Validators (ETag, Last-Modified) are stored after the articles**, and not at all if some could
   not be downloaded. Otherwise "Stop" or a lost connection would hide those articles: the next
   run would get "not modified". The dialog counts them ("17 new, 3 failed").

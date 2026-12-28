@@ -64,14 +64,18 @@ fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace(['\r', '\n'], "").replace('\'', r"'\''"))
 }
 
+pub fn on_device() -> bool {
+    Path::new(ONBOARD).join(".kobo").is_dir()
+}
+
 /// Deletes the cached thumbnails of the book at `book` and returns how many
-/// there were. Does nothing unless running on a Kobo.
+/// there were. Does nothing unless running on a Kobo. Nickel may still hold the
+/// pictures in memory, see `nickel::drop_cached_covers`.
 pub fn clear_cover_thumbnails(book: &Path) -> io::Result<usize> {
-    let root = Path::new(ONBOARD);
-    if !root.join(".kobo").is_dir() {
+    if !on_device() {
         return Ok(0);
     }
-    clear_thumbnails_under(root, book)
+    clear_thumbnails_under(Path::new(ONBOARD), book)
 }
 
 /// `root` is the user storage. Books outside it have no thumbnails there.
